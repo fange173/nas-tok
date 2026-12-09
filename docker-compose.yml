@@ -13,7 +13,7 @@ services:
       # - /path/on/nas/movies:/media/videos/movies
       # - /path/on/nas/clips:/media/videos/clips
     environment:
-      - SECRET_KEY=change-me-to-a-long-random-secret-in-production
+      - SECRET_KEY=${SECRET_KEY:?Set SECRET_KEY in the project .env before starting}
       - MEDIA_ROOT=/media/videos
       - DATABASE_URL=sqlite:////app/data/nasTok.db
       - TZ=Asia/Shanghai

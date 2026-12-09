@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from app.auth import COOKIE_SECURE, SECRET_KEY, get_client_ip, is_staff, require_password_ok
 from app.database import ShareLink, ShareView, User, _verify_password, get_db, utcnow, write_audit_log
 from app.slog import slog
+from app.recycle import media_lock
 from app.video_handler import (
     IMAGE_EXTENSIONS,
     _dir_has_image,
@@ -316,7 +317,6 @@ def _commit_existing_share(
         db.refresh(existing)
         return _share_payload(request, existing, reused=True)
 
-    old_token = existing.token
     existing.is_active = True
     existing.token = _new_token()
     existing.created_at = utcnow()
@@ -333,9 +333,9 @@ def _commit_existing_share(
         db,
         user=user,
         action="share",
-        detail=f"重新分享: {rel} token={existing.token} (旧 {old_token} 已作废)",
+        detail=f"重新分享: {rel}（原链接已停用）",
     )
-    slog("share_rotate", user=user.username, path=rel, token=existing.token)
+    slog("share_rotate", user=user.username, path=rel, share_id=existing.id)
     return _share_payload(request, existing, restored=True, rotated=True)
 
 
@@ -346,54 +346,55 @@ def create_share(
     db: Session = Depends(get_db),
     user: User = Depends(require_password_ok),
 ):
-    if not is_staff(user):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="仅管理员可分享")
-    rel = body.path.strip().replace("\\", "/")
-    if not user_can_access_media_path(db, user.id, rel):
-        raise HTTPException(status_code=403, detail="无权分享该媒体(未分配对应存储库)")
-    try:
-        target = _ensure_under_media(rel)
-    except HTTPException:
-        target = None
-    if not _media_exists(rel):
-        raise HTTPException(status_code=404, detail="媒体文件不存在")
-    if target is not None and target.is_dir() and not load_album_images(rel):
-        raise HTTPException(status_code=400, detail="空合集无法分享")
-
-    existing = _dedupe_shares_for_path(db, rel)
-    if existing:
-        return _commit_existing_share(db, request, user, rel, existing, body)
-
-    last_error: Optional[Exception] = None
-    for _ in range(5):
-        token = _new_token()
-        share = ShareLink(
-            token=token,
-            video_path=rel,
-            title=_title_from_path(rel),
-            created_by=user.id,
-            is_active=True,
-        )
-        _apply_share_options(share, body, clear_password=True)
-        db.add(share)
+    with media_lock:
+        if not is_staff(user):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="仅管理员可分享")
+        rel = body.path.strip().replace("\\", "/")
+        if not user_can_access_media_path(db, user.id, rel):
+            raise HTTPException(status_code=403, detail="无权分享该媒体(未分配对应存储库)")
         try:
-            db.commit()
-        except IntegrityError as exc:
-            last_error = exc
-            db.rollback()
-            raced = _dedupe_shares_for_path(db, rel)
-            if raced:
-                return _commit_existing_share(db, request, user, rel, raced, body)
-            continue
-        db.refresh(share)
-        write_audit_log(db, user=user, action="share", detail=f"分享媒体: {rel} token={token}")
-        slog("share_create", user=user.username, path=rel, token=token)
-        return _share_payload(request, share)
+            target = _ensure_under_media(rel)
+        except HTTPException:
+            target = None
+        if not _media_exists(rel):
+            raise HTTPException(status_code=404, detail="媒体文件不存在")
+        if target is not None and target.is_dir() and not load_album_images(rel):
+            raise HTTPException(status_code=400, detail="空合集无法分享")
 
-    raise HTTPException(
-        status_code=409,
-        detail="分享创建冲突，请重试",
-    ) from last_error
+        existing = _dedupe_shares_for_path(db, rel)
+        if existing:
+            return _commit_existing_share(db, request, user, rel, existing, body)
+
+        last_error: Optional[Exception] = None
+        for _ in range(5):
+            token = _new_token()
+            share = ShareLink(
+                token=token,
+                video_path=rel,
+                title=_title_from_path(rel),
+                created_by=user.id,
+                is_active=True,
+            )
+            _apply_share_options(share, body, clear_password=True)
+            db.add(share)
+            try:
+                db.commit()
+            except IntegrityError as exc:
+                last_error = exc
+                db.rollback()
+                raced = _dedupe_shares_for_path(db, rel)
+                if raced:
+                    return _commit_existing_share(db, request, user, rel, raced, body)
+                continue
+            db.refresh(share)
+            write_audit_log(db, user=user, action="share", detail=f"分享媒体: {rel}")
+            slog("share_create", user=user.username, path=rel, share_id=share.id)
+            return _share_payload(request, share)
+
+        raise HTTPException(
+            status_code=409,
+            detail="分享创建冲突，请重试",
+        ) from last_error
 
 
 @router.delete("/api/shares")
@@ -411,8 +412,8 @@ def revoke_share(
         raise HTTPException(status_code=403, detail="只能取消自己创建的分享")
     share.is_active = False
     db.commit()
-    write_audit_log(db, user=user, action="share", detail=f"取消分享: {rel} token={share.token}")
-    slog("share_revoke", user=user.username, path=rel, token=share.token)
+    write_audit_log(db, user=user, action="share", detail=f"取消分享: {rel}")
+    slog("share_revoke", user=user.username, path=rel, share_id=share.id)
     return {"ok": True, "shared": False, "id": share.id, "path": rel}
 
 
@@ -487,7 +488,7 @@ def auth_share(
     )
     record_share_view(db, share, request)
     db.refresh(share)
-    slog("share_unlock", token=token)
+    slog("share_unlock", share_id=share.id)
     return _public_share_body(share, unlocked=True)
 
 

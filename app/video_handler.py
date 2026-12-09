@@ -7,11 +7,11 @@ import hashlib
 import mimetypes
 import os
 import random
-import shutil
 import threading
 import time
 import urllib.parse
 from collections import OrderedDict
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from email.utils import formatdate
@@ -48,6 +48,7 @@ class VideoEditRequest(BaseModel):
 
 class VideoDeleteRequest(BaseModel):
     path: str = Field(..., min_length=1, max_length=1024, description="相对 MEDIA_ROOT 的路径")
+    revision: Optional[str] = Field(None, pattern="^[0-9a-f]{64}$")
 
 
 class AlbumRenameRequest(BaseModel):
@@ -1196,27 +1197,6 @@ def _dir_has_image(path: Path) -> bool:
     return False
 
 
-def delete_video(rel_path: str) -> dict:
-    rel = _normalize_rel(rel_path)
-    if not rel:
-        raise HTTPException(status_code=400, detail="路径不能为空")
-    path = _ensure_under_media(rel)
-    if path.is_dir():
-        safe_rel = _assert_safe_nested_media_dir(rel, path)
-        if not _dir_has_image(path):
-            raise HTTPException(status_code=400, detail="只能删除图片合集目录")
-        shutil.rmtree(path)
-        invalidate_scan_cache()
-        return {"ok": True, "deleted": safe_rel, "kind": "album"}
-    if not path.is_file():
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="文件不存在")
-    if path.suffix.lower() not in MEDIA_EXTENSIONS:
-        raise HTTPException(status_code=400, detail="只能删除视频或图片文件")
-    path.unlink()
-    invalidate_scan_cache()
-    return {"ok": True, "deleted": rel, "kind": "file"}
-
-
 def rename_album(req: AlbumRenameRequest) -> dict:
     old_rel = _normalize_rel(req.old_path)
     if not old_rel:
@@ -1245,13 +1225,14 @@ def rename_album(req: AlbumRenameRequest) -> dict:
     }
 
 
-def edit_album_images(req: AlbumImagesEditRequest) -> dict:
+def _plan_album_renames(req: AlbumImagesEditRequest) -> tuple[str, list[tuple[Path, Path]]]:
     album_rel = _normalize_rel(req.album_path)
     if not album_rel:
         raise HTTPException(status_code=400, detail="合集路径不能为空")
     album = _ensure_under_media(album_rel)
     _assert_safe_nested_media_dir(album_rel, album)
-    changed = []
+    moves = []
+    sources, targets = set(), set()
     for item in req.renames or []:
         # old_name: 相对合集的路径，如 nested/a.jpg 或 a.jpg
         # new_name: 仅新文件名（不含目录），保留原相对目录
@@ -1269,21 +1250,65 @@ def edit_album_images(req: AlbumImagesEditRequest) -> dict:
             src.relative_to(album.resolve())
         except ValueError as exc:
             raise HTTPException(status_code=400, detail="非法原文件路径") from exc
-        if not src.is_file():
-            raise HTTPException(status_code=404, detail=f"找不到图片: {old_rel}")
+        if src != album.joinpath(*old_parts) or not src.is_file() or src.suffix.lower() not in IMAGE_EXTENSIONS:
+            raise HTTPException(status_code=400, detail=f"不是可改名的图片: {old_rel}")
         if not Path(new_name).suffix:
             new_name = new_name + src.suffix
         dst = src.with_name(new_name)
         if dst.resolve().parent != src.resolve().parent:
             raise HTTPException(status_code=400, detail="非法文件名")
-        if dst.exists() and dst != src:
-            raise HTTPException(status_code=409, detail=f"目标已存在: {new_name}")
-        old_full = src.resolve().relative_to(MEDIA_ROOT).as_posix()
-        src.rename(dst)
-        new_full = dst.resolve().relative_to(MEDIA_ROOT).as_posix()
-        changed.append({"old_path": old_full, "path": new_full, "title": dst.stem})
-    invalidate_scan_cache()
-    return {"ok": True, "album_path": album_rel, "changed": changed}
+        if dst.suffix.lower() not in IMAGE_EXTENSIONS:
+            raise HTTPException(status_code=400, detail="新文件名必须是支持的图片格式")
+        if src in sources or dst in targets or (dst != src and os.path.lexists(dst)):
+            raise HTTPException(status_code=409, detail=f"重复项目或目标已存在: {new_name}")
+        sources.add(src)
+        targets.add(dst)
+        if src != dst:
+            moves.append((src, dst))
+    return album_rel, moves
+
+
+def _move_file_exclusive(src: Path, dst: Path) -> None:
+    # 预检之后仍可能有另一写入者；先独占目标名，绝不覆盖已有文件。
+    with dst.open("xb"):
+        pass
+    try:
+        os.replace(src, dst)
+    except OSError:
+        dst.unlink(missing_ok=True)
+        raise
+
+
+@contextmanager
+def album_image_edits(req: AlbumImagesEditRequest):
+    album_rel, moves = _plan_album_renames(req)
+    moved = []
+    try:
+        for src, dst in moves:
+            _move_file_exclusive(src, dst)
+            moved.append((src, dst))
+        yield {"ok": True, "album_path": album_rel, "changed": [
+            {"old_path": src.relative_to(MEDIA_ROOT).as_posix(),
+             "path": dst.relative_to(MEDIA_ROOT).as_posix(), "title": dst.stem}
+            for src, dst in moved]}
+    except Exception:
+        failures = []
+        for src, dst in reversed(moved):
+            try:
+                _move_file_exclusive(dst, src)
+            except OSError:
+                failures.append(dst.name)
+        if failures:
+            raise HTTPException(500, detail=f"部分图片未能回滚，请核对：{', '.join(failures)}")
+        raise
+    finally:
+        if moved:
+            invalidate_scan_cache()
+
+
+def edit_album_images(req: AlbumImagesEditRequest) -> dict:
+    with album_image_edits(req) as result:
+        return result
 
 
 def _has_sidecar_subtitle(rel: str) -> bool:

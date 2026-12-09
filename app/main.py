@@ -24,6 +24,8 @@ from sqlalchemy.orm import Session
 
 from app.admin import router as admin_router
 from app.share import router as share_router
+from app.media_ops import router as media_ops_router
+from app.recycle import media_lock
 from app.auth import (
     COOKIE_NAME,
     ChangePasswordRequest,
@@ -43,7 +45,7 @@ from app.auth import (
     set_auth_cookie,
     token_is_remembered,
     user_to_dict,
-    warn_if_weak_secret,
+    validate_signing_key,
 )
 from app.database import (
     AuditLog,
@@ -71,10 +73,8 @@ from app.video_handler import (
     MEDIA_ROOT,
     AlbumImagesEditRequest,
     AlbumRenameRequest,
-    VideoDeleteRequest,
     VideoEditRequest,
-    delete_video,
-    edit_album_images,
+    album_image_edits,
     edit_video,
     find_sidecar_subtitle,
     get_user_library_ids,
@@ -229,7 +229,7 @@ def _sweep_backup_tmp() -> int:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    warn_if_weak_secret()
+    validate_signing_key()
     init_db()
     deleted = cleanup_old_logs(LOG_RETENTION_DAYS)
     if deleted:
@@ -971,48 +971,21 @@ def video_edit(
     db: Session = Depends(get_db),
     user: User = Depends(require_staff),
 ):
-    _assert_media_access(db, user, body.old_path)
-    result = edit_video(body)
-    if body.new_name and result.get("path") and result["path"] != body.old_path:
-        _repoint_favorites(db, body.old_path, result["path"])
-        _repoint_shares(db, body.old_path, result["path"], title=result.get("title"))
-        _repoint_tags(db, body.old_path, result["path"])
-        db.commit()
-    detail_parts = [f"编辑视频: {body.old_path}"]
-    if body.new_name:
-        detail_parts.append(f"→ {result['path']}")
-    if body.new_date:
-        detail_parts.append(f"mtime={body.new_date}")
-    write_audit_log(db, user=user, action="edit", detail=" ".join(detail_parts))
-    return result
-
-
-@app.delete("/api/videos/delete")
-def video_delete(
-    body: VideoDeleteRequest,
-    db: Session = Depends(get_db),
-    user: User = Depends(require_staff),
-):
-    _assert_media_access(db, user, body.path)
-    result = delete_video(body.path)
-    deleted = (result.get("deleted") or body.path).rstrip("/")
-    # 精确 path + 目录前缀（合集内文件）一并清理收藏/分享/标记
-    favs = list(db.scalars(select(Favorite).where(_path_exact_or_under(Favorite.video_path, deleted))).all())
-    for fav in favs:
-        db.delete(fav)
-    shares = list(db.scalars(select(ShareLink).where(_path_exact_or_under(ShareLink.video_path, deleted))).all())
-    if shares:
-        # 访问明细先批量删除（未定义 relationship，同 flush 不保证先子后父）
-        db.execute(delete(ShareView).where(ShareView.share_id.in_([s.id for s in shares])))
-    for share in shares:
-        db.delete(share)
-    tag_assignments = list(db.scalars(select(VideoTagAssignment).where(_path_exact_or_under(VideoTagAssignment.video_path, deleted))).all())
-    for va in tag_assignments:
-        db.delete(va)
-    db.commit()
-    write_audit_log(db, user=user, action="delete", detail=f"删除媒体: {deleted}")
-    slog("media_delete", user=user.username, path=deleted)
-    return result
+    with media_lock:
+        _assert_media_access(db, user, body.old_path)
+        result = edit_video(body)
+        if body.new_name and result.get("path") and result["path"] != body.old_path:
+            _repoint_favorites(db, body.old_path, result["path"])
+            _repoint_shares(db, body.old_path, result["path"], title=result.get("title"))
+            _repoint_tags(db, body.old_path, result["path"])
+            db.commit()
+        detail_parts = [f"编辑视频: {body.old_path}"]
+        if body.new_name:
+            detail_parts.append(f"→ {result['path']}")
+        if body.new_date:
+            detail_parts.append(f"mtime={body.new_date}")
+        write_audit_log(db, user=user, action="edit", detail=" ".join(detail_parts))
+        return result
 
 
 @app.put("/api/albums/rename")
@@ -1021,30 +994,31 @@ def album_rename(
     db: Session = Depends(get_db),
     user: User = Depends(require_staff),
 ):
-    _assert_media_access(db, user, body.old_path)
-    result = rename_album(body)
-    old = body.old_path.rstrip("/")
-    new = result["path"].rstrip("/")
-    # 收藏合集路径 + 合集内图片收藏/分享前缀同步
-    for fav in db.scalars(select(Favorite).where(_path_exact_or_under(Favorite.video_path, old))).all():
-        if fav.video_path == old:
-            fav.video_path = new
-        elif fav.video_path.startswith(old + "/"):
-            fav.video_path = new + fav.video_path[len(old) :]
-    for share in db.scalars(select(ShareLink).where(_path_exact_or_under(ShareLink.video_path, old))).all():
-        if share.video_path == old:
-            share.video_path = new
-            share.title = result.get("title") or share.title
-        elif share.video_path.startswith(old + "/"):
-            share.video_path = new + share.video_path[len(old) :]
-    for va in db.scalars(select(VideoTagAssignment).where(_path_exact_or_under(VideoTagAssignment.video_path, old))).all():
-        if va.video_path == old:
-            va.video_path = new
-        elif va.video_path.startswith(old + "/"):
-            va.video_path = new + va.video_path[len(old) :]
-    db.commit()
-    write_audit_log(db, user=user, action="edit", detail=f"重命名合集: {old} → {new}")
-    return result
+    with media_lock:
+        _assert_media_access(db, user, body.old_path)
+        result = rename_album(body)
+        old = body.old_path.rstrip("/")
+        new = result["path"].rstrip("/")
+        # 收藏合集路径 + 合集内图片收藏/分享前缀同步
+        for fav in db.scalars(select(Favorite).where(_path_exact_or_under(Favorite.video_path, old))).all():
+            if fav.video_path == old:
+                fav.video_path = new
+            elif fav.video_path.startswith(old + "/"):
+                fav.video_path = new + fav.video_path[len(old) :]
+        for share in db.scalars(select(ShareLink).where(_path_exact_or_under(ShareLink.video_path, old))).all():
+            if share.video_path == old:
+                share.video_path = new
+                share.title = result.get("title") or share.title
+            elif share.video_path.startswith(old + "/"):
+                share.video_path = new + share.video_path[len(old) :]
+        for va in db.scalars(select(VideoTagAssignment).where(_path_exact_or_under(VideoTagAssignment.video_path, old))).all():
+            if va.video_path == old:
+                va.video_path = new
+            elif va.video_path.startswith(old + "/"):
+                va.video_path = new + va.video_path[len(old) :]
+        db.commit()
+        write_audit_log(db, user=user, action="edit", detail=f"重命名合集: {old} → {new}")
+        return result
 
 
 @app.get("/api/albums/images")
@@ -1069,29 +1043,31 @@ def album_images_edit(
     db: Session = Depends(get_db),
     user: User = Depends(require_staff),
 ):
-    _assert_media_access(db, user, body.album_path)
-    result = edit_album_images(body)
-    for ch in result.get("changed") or []:
-        old_p, new_p = ch.get("old_path"), ch.get("path")
-        if not old_p or not new_p or old_p == new_p:
-            continue
-        _repoint_favorites(db, old_p, new_p)
-        _repoint_shares(db, old_p, new_p, title=ch.get("title"))
-        _repoint_tags(db, old_p, new_p)
-    db.commit()
-    write_audit_log(
-        db,
-        user=user,
-        action="edit",
-        detail=f"批量编辑合集图片: {body.album_path} ({len(result.get('changed') or [])})",
-    )
-    return result
+    with media_lock:
+        _assert_media_access(db, user, body.album_path)
+        with album_image_edits(body) as result:
+            for ch in result.get("changed") or []:
+                old_p, new_p = ch.get("old_path"), ch.get("path")
+                if not old_p or not new_p or old_p == new_p:
+                    continue
+                _repoint_favorites(db, old_p, new_p)
+                _repoint_shares(db, old_p, new_p, title=ch.get("title"))
+                _repoint_tags(db, old_p, new_p)
+            db.commit()
+        write_audit_log(
+            db,
+            user=user,
+            action="edit",
+            detail=f"批量编辑合集图片: {body.album_path} ({len(result.get('changed') or [])})",
+        )
+        return result
 
 
 # ---------- 后台 ----------
 
 app.include_router(admin_router)
 app.include_router(share_router)
+app.include_router(media_ops_router)
 
 
 # ---------- 前端 SPA ----------

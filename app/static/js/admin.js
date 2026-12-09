@@ -35,7 +35,53 @@ import { $, $$, api, copyText, escapeHtml, fmtBytes, fmtUtc, scanModeLabel, show
       libs: () => loadLibs(),
       shares: () => loadShares(),
       tags: () => loadAdminTags(),
+      trash: () => loadTrash(),
     };
+
+    let trashRequest = 0;
+    async function loadTrash() {
+      const seq = ++trashRequest;
+      const body = $("#trash-list");
+      const status = $("#trash-status");
+      status.textContent = "正在读取回收站…";
+      body.replaceChildren();
+      try {
+        const { items } = await api("/api/media-trash");
+        if (seq !== trashRequest) return;
+        status.textContent = items.length ? "" : "回收站为空";
+        for (const item of items) {
+          const row = document.createElement("tr");
+          for (const value of [item.path, item.count, fmtBytes(item.bytes), fmtUtc(item.deleted_at)]) {
+            const cell = document.createElement("td");
+            cell.textContent = String(value);
+            row.appendChild(cell);
+          }
+          const cell = document.createElement("td");
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "btn btn-ghost btn-sm";
+          btn.textContent = "恢复到原位置";
+          btn.addEventListener("click", async () => {
+            if (!confirm(`恢复「${item.path}」的${item.count}个文件？同名文件不会被覆盖。`)) return;
+            btn.disabled = true;
+            try {
+              const result = await api(`/api/media-trash/${encodeURIComponent(item.id)}/restore`, { method: "POST" });
+              showAdminToast(result.archive_retained ? "原片已恢复，回收副本未能清理" : "原片已恢复");
+              await loadTrash();
+            } catch (ex) {
+              status.textContent = ex.message || "恢复失败";
+              btn.disabled = false;
+            }
+          });
+          cell.appendChild(btn);
+          row.appendChild(cell);
+          body.appendChild(row);
+        }
+      } catch (ex) {
+        if (seq === trashRequest) status.textContent = ex.message || "回收站读取失败";
+      }
+    }
+    $("#trash-refresh")?.addEventListener("click", loadTrash);
 
     export function loadAdminPanel(panel) {
       const loader = ADMIN_PANEL_LOADERS[panel];

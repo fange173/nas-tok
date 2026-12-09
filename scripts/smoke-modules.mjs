@@ -89,5 +89,14 @@ for (const [m, fns] of [
   }
 }
 
+// 已淘汰的转换文件需要重新排队，但权限失败或重复 404 不应触发无限转码。
+const { convertedUrl, invalidateMissingConversion } = await import(base + "playback.js");
+const row = { path: "sample/media.avi", mtime: 99, _plan: "transcode", _ready: true };
+const url = convertedUrl(row, row._plan);
+if (invalidateMissingConversion(row, url, 403) || invalidateMissingConversion(row, "/original", 404) ||
+    !invalidateMissingConversion(row, url, 404) || row._ready) throw new Error("转换缓存失效判断不正确");
+row._ready = true;
+if (invalidateMissingConversion(row, url, 404)) throw new Error("同一播放失败反复尝试重建");
+
 // 顶层副作用(事件绑定/bootstrap())已在 import 时执行过;至此无异常即通过
 console.log("SMOKE OK: 全部模块链接成功,顶层副作用无崩溃,关键导出齐全");

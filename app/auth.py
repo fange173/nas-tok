@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 from app.database import User, get_db, utcnow
 from app.database import _verify_password
 
-SECRET_KEY = os.getenv("SECRET_KEY", "nastok-dev-secret-change-me")
+SECRET_KEY = os.getenv("SECRET_KEY", "")
 # 仅在反向代理（nginx 等）之后部署时才信任 X-Forwarded-For；
 # 直连部署时为防伪造绕过登录限流，忽略该头
 TRUST_PROXY_HEADERS = os.getenv("TRUST_PROXY_HEADERS", "").lower() in ("1", "true", "yes")
@@ -61,13 +61,10 @@ class TokenPayload(BaseModel):
     exp: datetime
 
 
-def warn_if_weak_secret() -> None:
-    weak = {"nastok-dev-secret-change-me", "change-me-to-a-long-random-secret-in-production", ""}
-    if SECRET_KEY in weak or len(SECRET_KEY) < 24:
-        print(
-            "[NasTok] 警告: SECRET_KEY 过于简单或仍为默认值，"
-            "请在 docker-compose.yml 中设置随机长密钥。"
-        )
+def validate_signing_key() -> None:
+    key = SECRET_KEY.strip()
+    if len(key) < 32 or "change-me" in key.lower():
+        raise RuntimeError("Set SECRET_KEY to a persistent random value of at least 32 characters.")
 
 
 def create_access_token(user: User, remember: bool = False) -> tuple[str, int]:

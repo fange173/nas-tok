@@ -3,11 +3,11 @@ import { openAdmin } from './admin.js';
 import { isStaff, isSysadmin } from './auth.js';
 import { ERROR_ICON, ICON, PLAY_ICON } from './icons.js';
 import { bindGlobalProgress, bindMediaSession, bumpChrome, setAmbientSource, ensureAlbumImages, exitImmersive, fillAlbumTrack, getCurrentVideo, resumeWatchPos, revealChrome, saveWatchPos, setAlbumIndex, setMediaMode, setPlaybackRate, setPlayMode, setProgressUI, setDockTitle, syncMediaLabel, updateAlbumProgress, updateDockForKind } from './player.js';
-import { convertedUrl, conversionStatus, ensurePlan, nativeContainer, startConversion } from './playback.js';
+import { convertedUrl, conversionStatus, ensurePlan, invalidateMissingConversion, nativeContainer, startConversion } from './playback.js';
 import { shareVideo, unshareVideo } from './share-page.js';
 import { MEDIA_MODES, NEXT_PAGE_PREFETCH_THRESHOLD, VIDEO_KEEP_BEHIND, VIDEO_METADATA_AHEAD, albumImageCount, currentItem, itemKind, state } from './state.js';
 import { openTagModal, refreshTagCache } from './tags.js';
-import { $, $$, api, escapeHtml, fmtDateTime, fmtUtc, isMobileFeed, lsGet, lsSet, showPage } from './util.js';
+import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, lsGet, lsSet, showPage } from './util.js';
 
     /* ---------- 进入 Feed / 内容筛选 ---------- */
     const KIND_LABEL = { video: "视频", image: "图片", album: "相册" };
@@ -464,15 +464,13 @@ import { $, $$, api, escapeHtml, fmtDateTime, fmtUtc, isMobileFeed, lsGet, lsSet
             const data = await res.json();
             detail = (data && data.detail) || "";
           } catch (_) {}
-          if (res.status === 401) return "登录已失效，请重新登录";
-          return detail || "无权限播放，请重新登录";
+          return { status: res.status, message: res.status === 401 ? "登录已失效，请重新登录" : (detail || "无权限播放，请重新登录") };
         }
-        if (res.status >= 400) return `加载失败（${res.status}）`;
+        if (res.status >= 400) return { status: res.status, message: `加载失败（${res.status}）` };
         return null;
       } catch (_) {
-        return "网络错误，无法加载";
+        return { status: 0, message: "网络错误，无法加载" };
       }
-      return null;
     }
 
     export function bumpLoadGen(video) {
@@ -709,6 +707,21 @@ import { $, $$, api, escapeHtml, fmtDateTime, fmtUtc, isMobileFeed, lsGet, lsSet
           document.body.appendChild(a);
           a.click();
           a.remove();
+        });
+      }
+      if (isStaff()) {
+        add(ICON.archive(), "预览移入回收站", async () => {
+          try {
+            const p = await api("/api/videos/delete-preview?path=" + encodeURIComponent(v.path));
+            const counts = "照片 " + p.images + "、视频 " + p.videos + "、其他 " + p.other + "。";
+            const keep = p.kind === "album" ? "只回收选中的图片；视频和其他文件不动。" : "";
+            if (!confirm("移入回收站：" + p.path + "\n" + counts + "\n" + keep + "共" + p.selected + "个文件（" + fmtBytes(p.bytes) + "），停用" + p.shares + "个公开分享。可在管理后台恢复原片。")) return;
+            await api("/api/videos/delete", { method: "DELETE", body: JSON.stringify({ path: p.path, revision: p.revision }) });
+            showFeedToast("已移至媒体回收站", 2600);
+            await resetAndLoad(true);
+          } catch (ex) {
+            showFeedToast(ex.message || "未能移入回收站", 4000);
+          }
         });
       }
       add(ICON.listOrder(), "播放顺序", () => $("#dock-sort-btn")?.click(), `<small>${PLAY_MODE_LABEL[state.playMode] || "顺序"}</small>`);
@@ -1118,6 +1131,7 @@ import { $, $$, api, escapeHtml, fmtDateTime, fmtUtc, isMobileFeed, lsGet, lsSet
           hideError();
           showLoader("重新加载…");
           const info = state.videos[Number(slide.dataset.index)];
+          if (info) info._evictionRetried = false;
           // 转换失败时重试转换本身,而不是重载已知放不了的原文件
           if (info && info._convError && info._plan !== "direct") {
             info._convError = "";
@@ -1202,6 +1216,8 @@ import { $, $$, api, escapeHtml, fmtDateTime, fmtUtc, isMobileFeed, lsGet, lsSet
           hideNetBadge();
           hideError();
           updatePauseIndicator(slide, video);
+          const playingItem = state.videos[Number(slide.dataset.index)];
+          if (playingItem) playingItem._evictionRetried = false;
           if (video === state.currentVideo) { syncVideoWindow(); syncDesktopPlayerControls(); }
         });
         video.addEventListener("progress", () => {
@@ -1224,14 +1240,18 @@ import { $, $$, api, escapeHtml, fmtDateTime, fmtUtc, isMobileFeed, lsGet, lsSet
               return;
             }
             const src = video.getAttribute("src");
-            const authMsg = await diagnoseMediaError(src);
-            if (Number(video.dataset.loadGen) !== gen) return;
-            if (authMsg) {
-              showError(authMsg);
+            const failure = await diagnoseMediaError(src);
+            if (Number(video.dataset.loadGen) !== gen || !slide.isConnected) return;
+            const item = state.videos[Number(slide.dataset.index)];
+            if (failure) {
+              if (invalidateMissingConversion(item, src, failure.status)) {
+                refreshItem(item);
+              } else {
+                showError(failure.message);
+              }
               return;
             }
             // 格式问题:先等编码判断,需要转换就交给转换流程;直接播放仍失败则回退完整转码
-            const item = state.videos[Number(slide.dataset.index)];
             if (item && (code === 3 || code === 4)) {
               const plan = await ensurePlan(item);
               if (Number(video.dataset.loadGen) !== gen) return;

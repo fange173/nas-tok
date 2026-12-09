@@ -76,6 +76,16 @@ import { api } from './util.js';
       return `/api/videos/converted/${rel}?mode=${mode}&v=${encodeURIComponent(item.mtime ?? "")}`;
     }
 
+    /** 播放过的转换缓存被淘汰时只自动重建一次；不重试原片、权限或网络错误。 */
+    export function invalidateMissingConversion(item, url, status) {
+      if (status !== 404 || !item?._ready || item._evictionRetried ||
+          !["remux", "transcode"].includes(item._plan) || url !== convertedUrl(item, item._plan)) return false;
+      item._evictionRetried = true;
+      item._ready = false;
+      item._convError = "";
+      return true;
+    }
+
     export function startConversion(item, mode) {
       return api("/api/videos/prepare", { method: "POST", body: JSON.stringify({ path: item.path, mode }) });
     }

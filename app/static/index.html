@@ -336,6 +336,7 @@
               <button type="button" data-panel="tags">标记</button>
               <button type="button" data-panel="shares">分享</button>
               <button type="button" data-panel="logs">操作记录</button>
+              <button type="button" data-panel="trash">媒体回收站</button>
               <button type="button" data-panel="backup" id="admin-backup-tab" class="hidden">备份与重置</button>
             </nav>
             <div class="admin-body">
@@ -440,6 +441,15 @@
           </div>
         </div>
 
+        <div class="panel" id="panel-trash">
+          <div class="hint-box">这里仅列出你有权限的存储库。恢复会把原片放回原路径，不覆盖同名文件，也不会重新启用原来的分享。</div>
+          <div class="toolbar"><button type="button" class="btn btn-ghost btn-sm" id="trash-refresh">刷新回收站</button></div>
+          <p id="trash-status" role="status"></p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>原位置</th><th>文件数</th><th>大小</th><th>移入时间</th><th>操作</th></tr></thead>
+            <tbody id="trash-list"></tbody>
+          </table></div>
+        </div>
         <div class="panel" id="panel-backup">
           <div class="hint-box">备份与恢复针对的是全部数据：用户与角色、存储库、标记、分享链接、喜欢、操作记录。媒体文件本身不受任何影响。</div>
           <div class="backup-section">

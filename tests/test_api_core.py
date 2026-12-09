@@ -348,3 +348,139 @@ def test_user_settings_roundtrip(web):
     r = client.get("/api/auth/settings")
     assert r.status_code == 200
     assert r.json()["settings"] == {"immersive_mobile": False, "resume_playback": True}
+
+def test_preview_reports_shares_and_restore_refuses_active_share(web, tmp_path, monkeypatch):
+    """回收区只对有权限的管理员可见；恢复不会重新公开内容。"""
+    from app import recycle
+    client = web["client"]
+    monkeypatch.setenv("MEDIA_TRASH_DIR", str(tmp_path / "private-bin"))
+    _login(client)
+    media_path = "clip.mp4"
+    assert client.post("/api/shares", json={"path": media_path}).status_code == 201
+    preview = client.get("/api/videos/delete-preview", params={"path": media_path})
+    assert preview.status_code == 200
+    assert preview.json()["shares"] == preview.json()["videos"] == 1
+    plan = recycle.selection(media_path)
+    with recycle.quarantine(media_path, "file", plan["files"]) as receipt:
+        pass
+    ids = [r["id"] for r in client.get("/api/media-trash").json()["items"]]
+    assert receipt["trash_id"] in ids
+    url = "/api/media-trash/" + receipt["trash_id"] + "/restore"
+    assert client.post(url).status_code == 409
+    assert not (web["root"] / media_path).exists()
+    assert client.request("DELETE", "/api/shares", json={"path": media_path}).status_code == 200
+    assert client.post(url).status_code == 200
+    assert (web["root"] / media_path).read_bytes() == b"fake-video"
+
+
+def test_recycle_requires_fresh_preview_and_keeps_old_links_inactive(web, tmp_path, monkeypatch):
+    from app.database import Favorite, ShareLink
+    from fastapi.testclient import TestClient
+
+    c = web["client"]
+    path = "clip.mp4"
+    source = web["root"] / path
+    monkeypatch.setenv("MEDIA_TRASH_DIR", str(tmp_path / "private-bin"))
+    assert TestClient(web["main"].app).get("/api/media-trash").status_code == 401
+    _login(c)
+    assert c.post("/api/favorites", json={"path": path}).status_code == 200
+    assert c.post("/api/shares", json={"path": path}).status_code == 201
+    params = {"path": path}
+    prepare = lambda: c.get("/api/videos/delete-preview", params=params).json()
+    delete_media = lambda body: c.request("DELETE", "/api/videos/delete", json=body)
+    assert delete_media(params).status_code == 428
+    before = prepare()
+    source.write_bytes(b"updated video")
+    assert delete_media({**params, "revision": before["revision"]}).status_code == 409
+    assert source.read_bytes() == b"updated video"
+    current = prepare()
+    assert current["selected"] == 1 and current["shares"] == 1 and current["other"] == 0
+    receipt = delete_media({**params, "revision": current["revision"]})
+    assert receipt.status_code == 200 and not source.exists()
+    with web["session"]() as db:
+        assert db.query(Favorite).count() == 0
+        assert not db.query(ShareLink).one().is_active
+    restored = c.post("/api/media-trash/" + receipt.json()["trash_id"] + "/restore")
+    assert restored.status_code == 200 and source.read_bytes() == b"updated video"
+    with web["session"]() as db:
+        assert not db.query(ShareLink).one().is_active
+
+
+def test_batch_rename_conflict_keeps_database_paths(web):
+    from app.database import Favorite, Library, ShareLink, User, UserLibrary
+    from app.video_handler import invalidate_media_access_cache
+
+    c = web["client"]
+    _login(c)
+    album = web["root"] / "photos" / "trip"
+    album.mkdir(parents=True)
+    for name in ("first.jpg", "second.jpg", "taken.jpg"):
+        (album / name).write_bytes(name.encode())
+    with web["session"]() as db:
+        lib = Library(name="Photos", path="photos", enabled=True)
+        db.add(lib)
+        db.flush()
+        db.add(UserLibrary(user_id=db.query(User).filter_by(username="admin").one().id, library_id=lib.id))
+        db.commit()
+    invalidate_media_access_cache()
+    path = "photos/trip/first.jpg"
+    assert c.post("/api/favorites", json={"path": path}).status_code == 200
+    assert c.post("/api/shares", json={"path": path}).status_code == 201
+    req = {"album_path": "photos/trip", "renames": [
+        {"old_name": "first.jpg", "new_name": "new.jpg"},
+        {"old_name": "second.jpg", "new_name": "taken.jpg"}]}
+    assert c.put("/api/albums/images", json=req).status_code == 409
+    assert (album / "first.jpg").read_bytes() == b"first.jpg" and not (album / "new.jpg").exists()
+    with web["session"]() as db:
+        assert db.query(Favorite).one().video_path == path
+        assert db.query(ShareLink).one().video_path == path
+
+
+def test_mixed_album_preserves_video_sidecars_shares_and_tags(web, tmp_path, monkeypatch):
+    from app.database import Favorite, Library, ShareLink, User, UserLibrary, VideoTagAssignment
+    from app.video_handler import invalidate_media_access_cache
+
+    c = web["client"]
+    _login(c)
+    monkeypatch.setenv("MEDIA_TRASH_DIR", str(tmp_path / "bin"))
+    album = web["root"] / "photos" / "trip"
+    (album / "day").mkdir(parents=True)
+    originals = {"still.jpg": b"still", "day/other.png": b"nested", "movie.mp4": b"movie",
+                 "movie.srt": b"subtitles", "notes.txt": b"notes"}
+    for name, data in originals.items():
+        (album / name).write_bytes(data)
+    with web["session"]() as db:
+        lib = Library(name="Photos", path="photos", enabled=True)
+        db.add(lib)
+        db.flush()
+        db.add(UserLibrary(user_id=db.query(User).filter_by(username="admin").one().id, library_id=lib.id))
+        db.commit()
+    invalidate_media_access_cache()
+    group = "photos/trip"
+    video, photo = group + "/movie.mp4", group + "/day/other.png"
+    tag = c.post("/api/tags", json={"name": "旅行"}).json()["id"]
+    for name in (group, video, photo):
+        assert c.post("/api/shares", json={"path": name}).status_code == 201
+        assert c.post("/api/favorites", json={"path": name}).status_code == 200
+        assert c.put("/api/videos/tags", json={"path": name, "tag_ids": [tag]}).status_code == 200
+    p = c.get("/api/videos/delete-preview", params={"path": group}).json()
+    assert [p[k] for k in ("images", "videos", "other", "selected", "shares")] == [2, 1, 2, 2, 2]
+    receipt = c.request("DELETE", "/api/videos/delete", json={"path": group, "revision": p["revision"]})
+    assert receipt.status_code == 200
+    for name in ("still.jpg", "day/other.png"):
+        assert not (album / name).exists()
+    for name in ("movie.mp4", "movie.srt", "notes.txt"):
+        assert (album / name).read_bytes() == originals[name]
+    with web["session"]() as db:
+        assert {f.video_path for f in db.query(Favorite)} == {video}
+        assert {t.video_path for t in db.query(VideoTagAssignment)} == {video}
+        assert {s.video_path for s in db.query(ShareLink).filter_by(is_active=True)} == {video}
+    # 模拟部分恢复已落盘：重试不能覆盖同名原件，仍应补回缺失的照片。
+    (album / "still.jpg").write_bytes(originals["still.jpg"])
+    before = (album / "still.jpg").stat().st_ino
+    url = "/api/media-trash/" + receipt.json()["trash_id"] + "/restore"
+    assert c.post(url).status_code == 200
+    assert (album / "still.jpg").stat().st_ino == before
+    assert {n: (album / n).read_bytes() for n in originals} == originals
+    with web["session"]() as db:
+        assert {s.video_path for s in db.query(ShareLink).filter_by(is_active=True)} == {video}

@@ -43,6 +43,8 @@ git clone https://github.com/fange173/nas-tok.git && cd nas-tok
 # Mount NAS folders (optional, as many as you need):
 # edit docker-compose.yml volumes, e.g.
 #   - /srv/nas/movies:/media/videos/movies
+# First install: create a private .env; keep your existing strong key when upgrading.
+test -e .env || (umask 077; set -C; printf 'SECRET_KEY=%s\n' "$(openssl rand -hex 32)" > .env)
 docker compose pull
 docker compose up -d
 ```
@@ -65,7 +67,7 @@ Open `http://<NAS-IP>:8080` and sign in with the **built-in system administrator
 
 > Change this password under **Change password** right after the first login. If you get locked out, set `RESET_ADMIN_PASSWORD=true` in `docker-compose.yml`, restart once, sign in, then set it back to `false`.
 
-Set `SECRET_KEY` to a long random string before exposing the app beyond your LAN.
+Upgrading: put your existing strong key in the private project `.env` (`SECRET_KEY=...`). Rotating it signs users out; it does not change media or database contents.
 
 ### Local development
 
@@ -76,7 +78,7 @@ pip install -r requirements-dev.txt
 export MEDIA_ROOT=./media/videos
 export DATABASE_URL=sqlite:///./data/nasTok.db
 
-uvicorn app.main:app --reload --port 8080
+uvicorn app.main:app --env-file .env --reload --port 8080
 ```
 
 Set `ENABLE_DOCS=true` for `/docs`.
@@ -87,7 +89,7 @@ Environment variables (see comments in `docker-compose.yml` and `.env.example`):
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `SECRET_KEY` | `nastok-dev-secret-change-me` | JWT signing key. **Must** be a long random value in production (startup warns, does not block). |
+| `SECRET_KEY` | Required | Persistent random signing key, 32+ characters. Missing, short or example values prevent startup. |
 | `MEDIA_ROOT` | `/media/videos` | Media root. First-level subfolders become libraries. |
 | `DATABASE_URL` | `sqlite:////app/data/nasTok.db` | SQLAlchemy URL |
 | `TZ` | `Asia/Shanghai` | Timezone |
@@ -166,6 +168,16 @@ pip install -r requirements-dev.txt
 pytest -q
 node scripts/smoke-modules.mjs
 ```
+
+## Media recycle bin
+
+Staff can open **More → Preview move to recycle bin** on a media item. Check the scope, bytes and public shares to be disabled before confirming. The admin recycle bin restores originals to their old paths without overwriting a file or reactivating a public link. Favorites and tags removed by the operation are not restored.
+
+Mixed albums recycle only regular photos, including nested photos; videos, subtitles and other files stay in place. Interrupted restores can resume when existing files match the archive byte for byte.
+
+Archives live in `media-trash/` next to the database (`./data/media-trash/` in Compose), outside the served media tree. Use `MEDIA_TRASH_DIR` for a different private directory. Reserve free space: the complete archive is written before removing originals. There is no automatic purge; SQLite backups do **not** include media or archived originals. Never publish this directory.
+
+API clients must first call `GET /api/videos/delete-preview?path=...`, then pass its `revision` and the `path` to `DELETE /api/videos/delete`. Missing previews return `428`; changed media or shares return `409` without deleting anything.
 
 ## Backup
 

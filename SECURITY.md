@@ -16,7 +16,7 @@ Forgotten password: set `RESET_ADMIN_PASSWORD=true`, restart once, log in, chang
 
 ## Production checklist
 
-- Set `SECRET_KEY` to a long random string (32+ characters). The process prints a warning and still starts if you leave the default.
+- Set `SECRET_KEY` to a long random string (32+ characters). Missing, short and example keys prevent startup. Keep the key across restarts; rotation invalidates existing sessions.
 - Keep `ENABLE_DOCS=false` unless you need `/docs` on a private network.
 - Direct HTTP on a LAN: `TRUST_PROXY_HEADERS=false`, `COOKIE_SECURE=false`.
 - HTTPS reverse proxy: `TRUST_PROXY_HEADERS=true`, `COOKIE_SECURE=true`.

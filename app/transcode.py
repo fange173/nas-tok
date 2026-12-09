@@ -127,6 +127,7 @@ class Job:
 
 
 _jobs_lock = threading.Lock()
+_publish_lock = threading.Lock()
 _jobs: dict[str, Job] = {}
 
 
@@ -154,15 +155,21 @@ def cached_output(path: Path, mode: str) -> Optional[Path]:
 
 
 def status(path: Path, mode: str) -> dict:
-    out = cached_output(path, mode)
-    if out:
-        return {"mode": mode, "status": "done", "progress": 1.0}
     key = _cache_key(path, mode)
     with _jobs_lock:
         job = _jobs.get(key)
-    if not job:
-        return {"mode": mode, "status": "none", "progress": 0.0}
-    return {"mode": mode, "status": job.status, "progress": round(job.progress, 3), "error": job.error}
+        if job and job.status in ("queued", "running"):
+            return _job_status(job)
+    # 磁盘才是完成状态的依据；检查放在读作业之后，避免刚落盘时误报 none。
+    if cached_output(path, mode):
+        return {"mode": mode, "status": "done", "progress": 1.0}
+    if job and job.status == "error":
+        return _job_status(job)
+    return {"mode": mode, "status": "none", "progress": 0.0}
+
+
+def _job_status(job: Job) -> dict:
+    return {"mode": job.mode, "status": job.status, "progress": round(job.progress, 3), "error": job.error}
 
 
 class QueueFull(Exception):
@@ -179,7 +186,7 @@ def start(path: Path, mode: str) -> dict:
     with _jobs_lock:
         job = _jobs.get(key)
         if job and job.status in ("queued", "running"):
-            return status(path, mode)
+            return _job_status(job)
         now = time.time()
         for k in [k for k, j in _jobs.items() if j.status in ("done", "error") and now - j.started > _JOB_KEEP_SECONDS]:
             _jobs.pop(k, None)
@@ -254,6 +261,15 @@ def _commands(mode: str, src: Path, dst: Path, info: dict) -> list[tuple[str, li
 
 
 def _run_job(job: Job, src: Path) -> None:
+    try:
+        _convert(job, src)
+    except (OSError, ValueError) as exc:
+        job.error = f"转换未完成：{type(exc).__name__}"
+        job.status = "error"
+        slog("transcode_failed", mode=job.mode, error=job.error)
+
+
+def _convert(job: Job, src: Path) -> None:
     with _SLOTS[job.mode]:
         job.status = "running"
         info = probe(src) or {}
@@ -277,11 +293,12 @@ def _run_job(job: Job, src: Path) -> None:
             except OSError as exc:
                 code, err = -1, str(exc)
             if code == 0 and tmp.is_file() and tmp.stat().st_size > 0:
-                os.replace(tmp, job.out)
-                job.progress = 1.0
-                job.status = "done"
+                with _publish_lock:
+                    os.replace(tmp, job.out)
+                    _evict(keep=job.out)
+                    job.progress = 1.0
+                    job.status = "done"
                 slog("transcode_done", mode=job.mode, encoder=name, secs=round(time.time() - job.started, 1))
-                _evict(keep=job.out)
                 return
             last_err = (err or "").strip().splitlines()[-1:] or [f"exit {code}"]
             last_err = last_err[0][:200]
@@ -304,7 +321,7 @@ def _evict(keep: Optional[Path] = None) -> None:
         except OSError:
             pass
     try:
-        files = [f for f in CACHE_DIR.glob("*.mp4") if not f.name.endswith(".part.mp4") and f != keep]
+        files = [f for f in CACHE_DIR.glob("*.mp4") if not f.name.endswith(".part.mp4")]
         stats = [(f, f.stat()) for f in files]
     except OSError:
         return
@@ -312,6 +329,8 @@ def _evict(keep: Optional[Path] = None) -> None:
     if total <= CACHE_MAX_BYTES:
         return
     for f, st in sorted(stats, key=lambda x: x[1].st_atime if x[1].st_atime else x[1].st_mtime):
+        if f == keep:
+            continue
         try:
             f.unlink()
             total -= st.st_size

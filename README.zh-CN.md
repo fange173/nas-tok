@@ -43,6 +43,8 @@ git clone https://github.com/fange173/nas-tok.git && cd nas-tok
 # 把 NAS 上的视频目录挂进来（可选多个）
 # 编辑 docker-compose.yml 的 volumes，例如：
 #   - /srv/nas/movies:/media/videos/movies
+# 首次安装：创建私有 .env；已有文件不覆盖，升级时保留原有强密钥。
+test -e .env || (umask 077; set -C; printf 'SECRET_KEY=%s\n' "$(openssl rand -hex 32)" > .env)
 docker compose pull
 docker compose up -d
 ```
@@ -65,7 +67,7 @@ docker pull fange173/nastok:latest
 
 > **首次登录后请立即在「修改密码」里改掉默认密码。** 若忘记密码，在 `docker-compose.yml` 设 `RESET_ADMIN_PASSWORD=true` 重启一次，登录成功后再改回 `false`。
 
-对局域网以外暴露前，请把 `SECRET_KEY` 改成足够长的随机串。
+已有部署：将原有强密钥放进项目的私有 `.env`（`SECRET_KEY=...`）。更换密钥会使现有会话失效，媒体和数据库不受影响。
 
 ### 本地开发
 
@@ -76,7 +78,7 @@ pip install -r requirements-dev.txt
 export MEDIA_ROOT=./media/videos
 export DATABASE_URL=sqlite:///./data/nasTok.db
 
-uvicorn app.main:app --reload --port 8080
+uvicorn app.main:app --env-file .env --reload --port 8080
 ```
 
 需要在线接口文档时加 `ENABLE_DOCS=true`，访问 `/docs`。
@@ -87,7 +89,7 @@ uvicorn app.main:app --reload --port 8080
 
 | 变量 | 默认值 | 说明 |
 |---|---|---|
-| `SECRET_KEY` | `nastok-dev-secret-change-me` | JWT 签名密钥，**生产必须改为随机长串**（启动会告警，不阻塞） |
+| `SECRET_KEY` | 必填 | 至少32字符的随机签名密钥；未设置、过短或使用示例值时拒绝启动。 |
 | `MEDIA_ROOT` | `/media/videos` | 媒体根目录，一级子目录自动登记为存储库 |
 | `DATABASE_URL` | `sqlite:////app/data/nasTok.db` | SQLAlchemy URL |
 | `TZ` | `Asia/Shanghai` | 时区 |
@@ -166,6 +168,16 @@ pip install -r requirements-dev.txt
 pytest -q
 node scripts/smoke-modules.mjs
 ```
+
+## 媒体回收站
+
+管理员在播放页选择「更多 → 预览移入回收站」，先核对文件数、容量以及将停用的公开分享，再决定是否继续。后台「媒体回收站」可以恢复原片；重名时拒绝覆盖，不恢复旧分享、收藏或标记。
+
+混合目录只回收照片（包括子目录照片），保留视频、字幕和其他文件。恢复中断后可重试：内容完全相同的已有文件会被跳过，不同内容不会被覆盖。
+
+回收区默认是数据库旁的 `media-trash/`（Compose：`./data/media-trash/`），必须在媒体库之外，可用 `MEDIA_TRASH_DIR` 指定其他私有目录。归档在原片移除之前完成，需预留空间；没有自动清空。SQLite 备份**不包含**原片或回收区。不要公开此目录。
+
+旧客户端调用删除接口须先 `GET /api/videos/delete-preview?path=...`，再携返回的 `revision` 和 `path` 请求 `DELETE /api/videos/delete`。未预览返回 `428`，文件或分享发生变化返回 `409`，均不会执行删除。
 
 ## 备份
 

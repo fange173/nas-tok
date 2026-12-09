@@ -6,6 +6,10 @@ venv
 .pytest_cache
 __pycache__
 *.pyc
+data/media-trash/
+data/transcode/
+.env
+.env.*
 data/*.db
 data/*.db-shm
 data/*.db-wal

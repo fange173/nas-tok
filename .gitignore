@@ -42,3 +42,4 @@ dist/
 
 # 格式转换缓存
 data/transcode/
+data/media-trash/

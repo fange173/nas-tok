@@ -26,6 +26,7 @@ def media_root(tmp_path, monkeypatch):
 
     importlib.reload(vh)
     vh.MEDIA_ROOT = root.resolve()
+    monkeypatch.setenv("MEDIA_TRASH_DIR", str(tmp_path / "trash"))
     return root, vh
 
 
@@ -42,35 +43,37 @@ def _touch_image(path: Path) -> None:
 
 
 def test_delete_rejects_empty_dot_and_library_root(media_root):
-    root, vh = media_root
+    from app import recycle
+    root, _ = media_root
     with pytest.raises(HTTPException) as ei:
-        vh.delete_video("")
+        recycle.selection("")
     assert ei.value.status_code == 400
 
     with pytest.raises(HTTPException) as ei:
-        vh.delete_video(".")
+        recycle.selection(".")
     assert ei.value.status_code == 400
 
     (root / "samples").mkdir()
     with pytest.raises(HTTPException) as ei:
-        vh.delete_video("samples")
+        recycle.selection("samples")
     assert ei.value.status_code == 400
     assert "存储库根" in str(ei.value.detail)
 
 
 def test_delete_album_requires_images(media_root):
-    root, vh = media_root
+    from app import recycle
+    root, _ = media_root
     empty = root / "samples" / "empty_dir"
     empty.mkdir(parents=True)
     with pytest.raises(HTTPException) as ei:
-        vh.delete_video("samples/empty_dir")
+        recycle.selection("samples/empty_dir")
     assert "只能删除图片合集" in str(ei.value.detail)
 
     album = root / "samples" / "demo_album"
     _touch_image(album / "a.jpg")
-    result = vh.delete_video("samples/demo_album")
-    assert result["kind"] == "album"
-    assert not album.exists()
+    plan = recycle.selection("samples/demo_album")
+    assert plan["kind"] == "album"
+    assert list(plan["files"]) == ["samples/demo_album/a.jpg"]
 
 
 def test_escape_like_and_path_prefix_avoids_underscore_wildcard(main_mod):
@@ -134,3 +137,30 @@ def test_edit_album_images_uses_relative_nested_path(media_root):
     assert (nested / "deep_gold.jpg").is_file()
     assert (album / "deep_yellow.jpg").is_file()
     assert not (nested / "deep_yellow.jpg").exists()
+
+
+def test_batch_rename_conflict_preserves_all_originals(media_root):
+    root, vh = media_root
+    album = root / "lib" / "album"
+    for name in ("a.jpg", "b.jpg", "existing.jpg"):
+        _touch_image(album / name)
+    req = vh.AlbumImagesEditRequest(album_path="lib/album", renames=[
+        {"old_name": "a.jpg", "new_name": "new.jpg"},
+        {"old_name": "b.jpg", "new_name": "existing.jpg"},
+    ])
+    with pytest.raises(HTTPException) as error:
+        vh.edit_album_images(req)
+    assert error.value.status_code == 409
+    assert sorted(p.name for p in album.iterdir()) == ["a.jpg", "b.jpg", "existing.jpg"]
+
+
+def test_batch_rename_rolls_back_on_metadata_failure(media_root):
+    root, vh = media_root
+    album = root / "lib" / "album"
+    _touch_image(album / "a.jpg")
+    req = vh.AlbumImagesEditRequest(album_path="lib/album", renames=[{"old_name": "a.jpg", "new_name": "b.jpg"}])
+    with pytest.raises(RuntimeError):
+        with vh.album_image_edits(req):
+            assert (album / "b.jpg").exists()
+            raise RuntimeError("metadata commit failed")
+    assert [p.name for p in album.iterdir()] == ["a.jpg"]
