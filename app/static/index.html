@@ -609,16 +609,17 @@
   <section id="page-share" class="page share-page">
     <div class="share-shell">
       <div class="share-video-wrap">
-        <video id="share-video" playsinline webkit-playsinline></video>
+        <video id="share-video" class="hidden" playsinline webkit-playsinline></video>
         <img id="share-image" class="hidden" alt="" />
         <div class="album-track hidden" id="share-album"></div>
         <div class="loader-overlay hidden" id="share-loader">
           <div class="spinner"></div>
           <div class="loader-text">加载中…</div>
         </div>
-        <div class="error-overlay" id="share-error">
-          <div class="error-title">无法播放</div>
-          <div class="error-msg" id="share-error-msg">分享无效或视频已删除</div>
+        <div class="error-overlay" id="share-error" role="alert">
+          <div class="error-title">分享暂不可用</div>
+          <div class="error-msg" id="share-error-msg">分享无效或媒体已删除</div>
+          <button type="button" class="btn btn-ghost btn-sm hidden" id="share-retry">重试</button>
         </div>
         <div class="share-password-card hidden" id="share-password-card">
           <p>此分享受密码保护</p>
@@ -631,8 +632,10 @@
         <h1 id="share-title">分享视频</h1>
         <p id="share-sub">NasTok 公开分享</p>
         <div class="share-actions">
-          <button type="button" class="btn btn-ghost btn-sm" id="share-play-btn">播放 / 暂停</button>
-          <button type="button" class="btn btn-ghost btn-sm" id="share-mute-btn">静音</button>
+          <button type="button" class="btn btn-ghost btn-sm hidden" id="share-play-btn">播放 / 暂停</button>
+          <button type="button" class="btn btn-ghost btn-sm hidden" id="share-mute-btn">静音</button>
+          <button type="button" class="btn btn-ghost btn-sm hidden" id="share-prev">上一张</button>
+          <button type="button" class="btn btn-ghost btn-sm hidden" id="share-next">下一张</button>
           <button type="button" class="btn btn-primary btn-sm" id="share-copy-btn">复制链接</button>
           <a class="btn btn-ghost btn-sm" id="share-home-link" href="/">打开 NasTok</a>
         </div>

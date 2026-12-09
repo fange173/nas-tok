@@ -24,7 +24,9 @@ jobs:
       - name: pytest
         run: pytest -q
       - name: Frontend module smoke
-        run: node scripts/smoke-modules.mjs
+        run: |
+          node scripts/smoke-modules.mjs
+          node --test scripts/test-public-share.mjs
 
   docker:
     needs: [test]

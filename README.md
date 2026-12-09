@@ -16,7 +16,7 @@ NasTok turns folders of clips and pictures into an immersive feed: shuffle or ne
 - **Streaming + download** — HTTP `Range` / `206` and `If-Range` for Safari/iOS; separate download action.
 - **Format conversion** — videos the browser cannot decode (MKV/AVI/WMV/FLV/TS, HEVC `hev1`, 10-bit H.264, AC3/DTS audio, …) are handled per device: remux only when the picture is decodable (seconds), otherwise transcode to H.264. Uses Intel VAAPI hardware encoding when available and falls back to the CPU. Results are cached and evicted least-recently-used beyond the size cap. Needs ffmpeg (bundled in the image).
 - **Favorites and tags** — per-user; default tag `稍后再看` (“watch later”); `PUT` replaces the tag set atomically.
-- **Public shares** — video, photo, or album at `/s/{token}`; optional expiry, password, and max opens; revoking then sharing again issues a **new** token. **Staff only** (admin / sysadmin); still requires library ACL.
+- **Public shares** — video, photo, or album at `/s/{token}`; optional expiry, password, and max opens; revoking then sharing again issues a **new** token. **Staff only** (admin / sysadmin); still requires library ACL. Retry a failed media stream or individual album photo in place, without reopening the link.
 - **Library ACL** — first-level folders under the media root become libraries; new users get none until a sysadmin assigns them. The built-in `admin` account always has every library.
 - **Admin** — users, libraries, audit log, share records; SQLite online backup **and restore** (sysadmin).
 - **Player extras** — resume position (local), playback speed, sidecar `.vtt`/`.srt` subtitles, Media Session keys.

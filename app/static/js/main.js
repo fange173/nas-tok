@@ -6,7 +6,7 @@ import './shell.js';
 import { enterFeed } from './feed.js';
 import { syncSettingsUi } from './player.js';
 import { bindSearchPage } from './search.js';
-import { openPublicShare } from './share-page.js';
+import { openPublicShare } from './public-share.js';
 import { loadServerSettings, state } from './state.js';
 import { api, showPage } from './util.js';
 
