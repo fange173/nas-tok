@@ -1,6 +1,6 @@
 /* admin.js — 后台管理(用户/库/分享/日志/标记)(由 split_frontend.py 机械切割,勿手改顺序) */
 import { canAssignLibraries, canManageUser, isSysadmin, roleLabel } from './auth.js';
-import { pauseAll, resetAndLoad } from './feed.js';
+import { markFeedStale, pauseAll, resetAndLoad } from './feed.js';
 import { syncFeedShareState } from './share-page.js';
 import { state } from './state.js';
 import { $, $$, api, copyText, escapeHtml, fmtBytes, fmtUtc, scanModeLabel, showPage } from './util.js';
@@ -66,6 +66,8 @@ import { $, $$, api, copyText, escapeHtml, fmtBytes, fmtUtc, scanModeLabel, show
             btn.disabled = true;
             try {
               const result = await api(`/api/media-trash/${encodeURIComponent(item.id)}/restore`, { method: "POST" });
+              markFeedStale();
+              document.dispatchEvent(new Event("nastok:catalog"));
               showAdminToast(result.archive_retained ? "原片已恢复，回收副本未能清理" : "原片已恢复");
               await loadTrash();
             } catch (ex) {

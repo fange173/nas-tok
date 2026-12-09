@@ -1,7 +1,6 @@
 /* search.js — 全屏搜索页：关键词搜索 + 结果卡片 + 点击定位播放 */
 import { MEDIA_MODE_ICON } from './icons.js';
-import { goTo, loadVideos, playCurrent, resetAndLoad, exitSearchFeed, streamUrl, syncFeedTabSelect } from './feed.js';
-import { setMediaMode, setPlayMode } from './player.js';
+import { openLibrarySelection, exitSearchFeed, streamUrl } from './feed.js';
 import { itemKind, state } from './state.js';
 import { $, $$, api, escapeHtml, showPage } from './util.js';
 
@@ -15,6 +14,9 @@ import { $, $$, api, escapeHtml, showPage } from './util.js';
     let _page = 1;
     let _hasMore = false;
     let _loadingMore = false;
+    let _visible = false, _ready = false, _retryPage = 0;
+    let _total = 0, _consumed = 0, _owner = null;
+    const rows = new Map();
 
     /** 打开媒体库;focus 为真时聚焦搜索框(手机从底部导航进入时不弹键盘) */
     export function openSearch(opts = {}) {
@@ -22,16 +24,12 @@ import { $, $$, api, escapeHtml, showPage } from './util.js';
       input.value = state.query || "";
       syncClearBtn();
       showPage("page-search");
-      // 搜索页独立于播放流，进入时暂停 feed 声音
-      try {
-        const v = $("#feed-track video");
-        if (v) v.pause();
-      } catch (_) {}
-      // 进入时按当前关键词加载网格：首次(_q===null)或过滤词已变(如退出搜索
-      // 清空 state.query)时需重新加载,否则仍停留在旧的筛选结果且无清除入口
       const q = (input.value || "").trim();
-      if (_q === null || _q !== q || _lib !== (state.libraryId || null)) runSearch(input.value);
-      else observePosters($("#search-grid"));
+      if (!_ready || _q !== q || _lib !== (state.libraryId || null) || _owner !== state.user?.id) runSearch(q);
+      else {
+        observePosters($("#search-grid"));
+        ensureGridFill().catch(() => {});
+      }
       if (opts.focus) setTimeout(() => input.focus(), 60);
     }
 
@@ -52,75 +50,91 @@ import { $, $$, api, escapeHtml, showPage } from './util.js';
       return qs;
     }
 
-    /** 加载网格：有关键词=搜索，无关键词=全部媒体；page=1 重置 */
+    function clearResults() {
+      clearTimeout(_timer);
+      ++_gen;
+      releasePosters();
+      rows.clear();
+      _ready = _loadingMore = _hasMore = false;
+      _retryPage = _total = _consumed = 0;
+      _q = _owner = null;
+      $("#search-grid").replaceChildren();
+      $("#search-grid").classList.add("hidden");
+      $("#search-empty").classList.add("hidden");
+      $("#search-recovery")?.classList.add("hidden");
+      $("#search-spinner").classList.add("hidden");
+    }
+
+    function rememberPage(data, page) {
+      const items = data.items || [];
+      const fresh = [];
+      for (const row of items) {
+        if (!rows.has(row.path)) fresh.push(row);
+        rows.set(row.path, row);
+      }
+      _page = data.page || page;
+      _consumed = (_page - 1) * (data.limit || PAGE_LIMIT) + items.length;
+      _total = data.total || 0;
+      _hasMore = items.length > 0 && _consumed < _total;
+      return fresh;
+    }
+
+    function showRetry(page, ex) {
+      _retryPage = page;
+      const label = $("#search-recovery-message");
+      if (label) label.textContent = (page === 1 ? "媒体库加载失败" : "下一页加载失败，已有结果保留") + (ex.message ? "：" + ex.message : "。");
+      $("#search-recovery")?.classList.remove("hidden");
+    }
+
     async function runSearch(q) {
+      clearResults();
       q = (q || "").trim();
-      const myGen = ++_gen;
+      const gen = _gen;
       _q = q;
       _lib = state.libraryId || null;
+      _owner = state.user?.id;
       _page = 1;
-      _hasMore = false;
-      _loadingMore = false;
-      const grid = $("#search-grid");
-      const empty = $("#search-empty");
-      const spinner = $("#search-spinner");
-      spinner.classList.remove("hidden");
-      grid.classList.add("hidden");
-      empty.classList.add("hidden");
+      $("#search-spinner").classList.remove("hidden");
       try {
-        const data = await api(`/api/videos/list?${gridQs(q, 1)}`);
-        if (myGen !== _gen) return;
-        renderResults(data.items || [], q);
-        _hasMore = (data.page || 1) * (data.limit || PAGE_LIMIT) < (data.total || 0);
-        // 补齐首屏不足一屏的情况;失败静默(翻页错误不应影响已渲染结果)
-        ensureGridFill().catch(() => {});
+        const data = await api("/api/videos/list?" + gridQs(q, 1));
+        if (gen !== _gen) return;
+        renderResults(rememberPage(data, 1), q);
+        _ready = true;
       } catch (ex) {
-        if (myGen !== _gen) return;
-        grid.classList.add("hidden");
-        empty.textContent = ex.message || "加载失败，请重试";
-        empty.classList.remove("hidden");
+        if (gen === _gen) showRetry(1, ex);
       } finally {
-        if (myGen === _gen) spinner.classList.add("hidden");
+        if (gen === _gen) $("#search-spinner").classList.add("hidden");
       }
+      if (gen === _gen && _ready) await ensureGridFill();
     }
 
-    /** 滚动到底自动加载下一页 */
     async function loadMore() {
-      if (!_hasMore || _loadingMore || _q === null) return;
+      if (!_visible || !_hasMore || _loadingMore || _retryPage) return false;
       _loadingMore = true;
-      const myGen = _gen;
-      const spinner = $("#search-spinner");
-      spinner.classList.remove("hidden");
+      const gen = _gen, page = _page + 1;
+      $("#search-spinner").classList.remove("hidden");
       try {
-        const data = await api(`/api/videos/list?${gridQs(_q, _page + 1)}`);
-        // 翻页途中关键词已变:旧查询的下一页不能追加到新结果网格里
-        if (myGen !== _gen) return;
-        if (data.items && data.items.length) {
-          _page = data.page || _page + 1;
-          $("#search-grid").insertAdjacentHTML("beforeend", data.items.map(resultCardHtml).join(""));
-          observePosters($("#search-grid"));
-          _hasMore = (data.page || 1) * (data.limit || PAGE_LIMIT) < (data.total || 0);
-        } else {
-          _hasMore = false;
-        }
-      } catch (_) {
-        // 翻页失败静默：保留已加载内容，下次滚动到底重试
+        const data = await api("/api/videos/list?" + gridQs(_q, page));
+        if (gen !== _gen) return false;
+        const fresh = rememberPage(data, page);
+        $("#search-grid").insertAdjacentHTML("beforeend", fresh.map(resultCardHtml).join(""));
+        observePosters($("#search-grid"));
+        return fresh.length > 0;
+      } catch (ex) {
+        if (gen === _gen) showRetry(page, ex);
+        return false;
       } finally {
-        if (myGen === _gen) {
+        if (gen === _gen) {
           _loadingMore = false;
-          spinner.classList.add("hidden");
+          $("#search-spinner").classList.add("hidden");
         }
       }
     }
 
-    /** 首屏网格不足一屏时滚动条不出现,无限滚动 loadMore 永不触发。
-     * 大屏桌面端需自动翻页补齐,直到出现滚动条或无更多。 */
     async function ensureGridFill() {
-      const el = $("#search-body");
-      if (!el || !_hasMore || _loadingMore) return;
-      let guard = 0;
-      while (_hasMore && !_loadingMore && el.scrollHeight <= el.clientHeight && guard++ < 50) {
-        await loadMore();
+      const el = $("#search-body"), gen = _gen;
+      while (gen === _gen && _visible && _hasMore && el?.clientHeight > 0 && el.scrollHeight <= el.clientHeight) {
+        if (!await loadMore()) break;
       }
     }
 
@@ -209,38 +223,33 @@ import { $, $$, api, escapeHtml, showPage } from './util.js';
       observePosters(grid);
     }
 
-    /** 点击结果：feed 以同一关键词 + 最新排序加载，定位到该条播放 */
-    async function chooseResult(path) {
-      const q = ($("#search-input").value || "").trim();
-      state.query = q;
-      state.seed = null;
-      state.tab = "all";
-      state.tagId = null;
-      state.tagged = false;
-      // 与 runSearch 完全一致的查询参数（mixed 全类型 + 最新排序），
-      // 保证结果顺序相同、目标条目必在列表中
-      // 与网格同一媒体类型,保证目标条目在 feed 列表中
-      setMediaMode(_mode, false);
-      setPlayMode("order", false);
-      syncFeedTabSelect();
-      releasePosters();
-      showPage("page-feed");
-      try {
-        await resetAndLoad();
-        let idx = state.videos.findIndex((it) => it && it.path === path);
-        let guard = 0;
-        while (idx < 0 && state.hasMore && guard++ < 20) {
-          await loadVideos(false, false, true);
-          idx = state.videos.findIndex((it) => it && it.path === path);
-        }
-        if (idx > 0) goTo(idx, false);
-      } catch (ex) {
-        console.error(ex);
-      }
-      playCurrent();
+    function chooseResult(path) {
+      if (!_visible || !_ready || _owner !== state.user?.id || _lib !== (state.libraryId || null)) return;
+      openLibrarySelection({ rows: [...rows.values()], path, consumed: _consumed, total: _total, query: _q, mode: _mode });
     }
 
     export function bindSearchPage() {
+      document.addEventListener("nastok:page", ({ detail }) => {
+        _visible = detail === "page-search";
+        if (detail === "page-login") clearResults();
+        else if (!_visible) {
+          clearTimeout(_timer);
+          ++_gen;
+          _loadingMore = false;
+          $("#search-spinner").classList.add("hidden");
+        }
+      });
+      document.addEventListener("nastok:catalog", () => {
+        if (_visible) runSearch($("#search-input").value);
+        else clearResults();
+      });
+      $("#search-retry")?.addEventListener("click", async () => {
+        if (!_retryPage) return;
+        if (_retryPage === 1) { await runSearch($("#search-input").value); return; }
+        _retryPage = 0;
+        $("#search-recovery").classList.add("hidden");
+        if (await loadMore()) await ensureGridFill();
+      });
       $("#search-input").addEventListener("input", () => {
         syncClearBtn();
         clearTimeout(_timer);

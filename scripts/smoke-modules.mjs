@@ -98,5 +98,51 @@ if (invalidateMissingConversion(row, url, 403) || invalidateMissingConversion(ro
 row._ready = true;
 if (invalidateMissingConversion(row, url, 404)) throw new Error("同一播放失败反复尝试重建");
 
+// 媒体库按网格路径交接，不从第一页查找，也不漏掉50/8分页交界处的条目。
+const assert = (await import("node:assert/strict")).default;
+const rows = Array.from({ length: 220 }, (_, n) => ({ path: "qa/" + (n + 1) + ".png", kind: "image" }));
+const select = (count, index) => feed.openLibrarySelection({
+  rows: rows.slice(0, count), path: rows[index].path, consumed: count, total: rows.length, query: "qa", mode: "images",
+});
+assert.equal(select(200, 178), true);
+assert.equal(state.videos[state.index].path, rows[178].path);
+assert.equal(select(50, 178), false);
+assert.equal(state.index, 178);
+assert.equal(select(50, 42), true);
+let requests = 0;
+const json = value => new Response(JSON.stringify(value), { headers: { "content-type": "application/json" } });
+globalThis.fetch = async input => {
+  const url = new URL(input, "http://fixture.test");
+  assert.equal(url.pathname, "/api/videos/list");
+  assert.equal(url.searchParams.get("page"), "7");
+  assert.equal(url.searchParams.get("limit"), "8");
+  requests++;
+  return json({ items: rows.slice(48, 56), page: 7, limit: 8, total: 220 });
+};
+await feed.loadVideos(false, false, true);
+assert.equal(requests, 1);
+assert.deepEqual(state.videos.map(r => r.path), rows.slice(0, 56).map(r => r.path));
+assert.equal(state.index, 42);
+
+// 在请求返回前换列表，旧的索引不可指向另一个条目或另一个账号。
+const origin = { path: "qa/a.png", favorited: true };
+const other = { path: "qa/b.png", favorited: true };
+let finish;
+globalThis.fetch = () => new Promise(resolve => { finish = () => resolve(json({ ok: true })); });
+state.tab = "fav"; state.user = { id: 1 }; state.videos = [origin]; state.index = 0;
+const inflight = feed.toggleFavorite(origin, null);
+state.videos = [other];
+finish();
+await inflight;
+assert.deepEqual(state.videos, [other]);
+assert.equal(other.favorited, true);
+state.videos = [origin];
+const another = feed.toggleFavorite(origin, null);
+state.user = { id: 2 };
+state.videos = [{ ...origin }];
+finish();
+await another;
+assert.equal(state.videos[0].favorited, true);
+
 // 顶层副作用(事件绑定/bootstrap())已在 import 时执行过;至此无异常即通过
 console.log("SMOKE OK: 全部模块链接成功,顶层副作用无崩溃,关键导出齐全");

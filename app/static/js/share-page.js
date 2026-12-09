@@ -82,6 +82,7 @@ import { $, $$, api, copyText, showPage } from './util.js';
     export function syncFeedShareState(path, shared) {
       if (!path) return;
       const on = !!shared;
+      document.dispatchEvent(new Event("nastok:catalog"));
       state.videos.forEach((v) => {
         if (v && v.path === path) v.shared = on;
       });

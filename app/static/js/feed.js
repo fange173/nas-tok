@@ -185,7 +185,18 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
       $("#feed-track").innerHTML = "";
     }
 
+    let feedStale = false;
+    export function markFeedStale() {
+      feedStale = true;
+      if ($("#app-shell").classList.contains("active") && $("#page-feed").classList.contains("active")) resumeFeed();
+    }
+    export function resumeFeed() {
+      if (feedStale) resetAndLoad().catch(() => { feedStale = true; });
+      else playCurrent();
+    }
+
     export function resetAndLoad(forceRefresh) {
+      feedStale = false;
       state.loadGen += 1;
       state.videos = [];
       state.index = 0;
@@ -200,6 +211,39 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
       // 列表已清空,立即把喜欢按钮置为空心禁用态,加载期间不再残留上一条状态
       syncDockFav();
       return loadVideos(true, !!forceRefresh);
+    }
+
+    /** 直接从用户看到的结果接续播放；下一页按服务端已消费条数衔接，而不是从头找。 */
+    export function openLibrarySelection({ rows, path, consumed, total, query, mode }) {
+      const index = rows.findIndex(row => row.path === path);
+      if (index < 0) return false;
+      feedStale = false;
+      invalidatePendingLoad();
+      clearTimeout(_settleTimer);
+      state._settling = false;
+      pauseAll();
+      clearFeedTrack();
+      bindGlobalProgress(null);
+      state.viewed.clear();
+      state.query = query;
+      state.seed = null;
+      state.tab = "all";
+      state.tagId = null;
+      state.tagged = false;
+      setMediaMode(mode, false);
+      setPlayMode("order", false);
+      state.videos = rows.map(row => ({ ...row }));
+      state.index = index;
+      state.total = total;
+      state.hasMore = consumed < total;
+      // 网格每页50条，播放流每页8条；边界重叠的路径由 loadVideos 去重。
+      state.page = Math.floor(consumed / state.limit) + 1;
+      $("#feed-empty").classList.add("hidden");
+      updateSearchExit();
+      showPage("page-feed");
+      goTo(index, false);
+      playCurrent();
+      return true;
     }
 
     /** 作废在途分页请求并复位加载状态。
@@ -597,29 +641,31 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
         return;
       }
       // 不必 renderSlides(0) 为整个列表建 DOM:goTo → syncVideoWindow 只重建窗口内 slide
-      state.index = Math.min(idx, state.videos.length - 1);
+      state.index = Math.min(state.index - (idx < state.index ? 1 : 0), state.videos.length - 1);
       goTo(state.index, false);
       playCurrent();
     }
 
     /** 切换喜欢;btn 为右侧操作栏的喜欢按钮(图标写在 .rail-ic 内) */
-    export async function toggleFavorite(v, btn, idx) {
+    export async function toggleFavorite(v, btn) {
       const path = v && v.path;
       if (!path || state._favInflight[path]) return;
       const isFav = !!v.favorited;
+      const userId = state.user?.id;
       state._favInflight[path] = true;
       if (btn) btn.disabled = true;
       try {
+        await api("/api/favorites", { method: isFav ? "DELETE" : "POST", body: JSON.stringify({ path }) });
+        if (state.user?.id !== userId) return;
+        const idx = state.videos.findIndex(row => row.path === path);
+        if (idx >= 0) state.videos[idx].favorited = !isFav;
+        document.dispatchEvent(new Event("nastok:catalog"));
         if (isFav) {
-          await api("/api/favorites", { method: "DELETE", body: JSON.stringify({ path }) });
-          if (state.videos[idx]) state.videos[idx].favorited = false;
           showFeedToast("已取消喜欢", 1400, true);
-          if (state.tab === "fav") removeSlideAt(idx);
+          if (state.tab === "fav" && idx >= 0) removeSlideAt(idx);
         } else {
-          await api("/api/favorites", { method: "POST", body: JSON.stringify({ path }) });
-          if (state.videos[idx]) state.videos[idx].favorited = true;
           showFeedToast("已加入喜欢", 1400, true);
-          if (btn) {
+          if (btn && currentItem()?.path === path) {
             btn.classList.remove("pop");
             void btn.offsetWidth;
             btn.classList.add("pop");
@@ -717,8 +763,10 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
             const keep = p.kind === "album" ? "只回收选中的图片；视频和其他文件不动。" : "";
             if (!confirm("移入回收站：" + p.path + "\n" + counts + "\n" + keep + "共" + p.selected + "个文件（" + fmtBytes(p.bytes) + "），停用" + p.shares + "个公开分享。可在管理后台恢复原片。")) return;
             await api("/api/videos/delete", { method: "DELETE", body: JSON.stringify({ path: p.path, revision: p.revision }) });
+            document.dispatchEvent(new Event("nastok:catalog"));
             showFeedToast("已移至媒体回收站", 2600);
-            await resetAndLoad(true);
+            try { await resetAndLoad(true); }
+            catch (_) { showFeedToast("已移至回收站，列表刷新失败，请重新刷新", 4000); }
           } catch (ex) {
             showFeedToast(ex.message || "未能移入回收站", 4000);
           }
@@ -744,7 +792,7 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
       revealChrome();
       const v = currentItem();
       if (!v) return;
-      await toggleFavorite(v, $("#dock-fav-btn"), state.index);
+      await toggleFavorite(v, $("#dock-fav-btn"));
     });
     $("#rail-tag-btn")?.addEventListener("click", (ev) => {
       ev.stopPropagation();
@@ -794,7 +842,7 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
       vp.appendChild(heart);
       setTimeout(() => heart.remove(), 800);
       const v = currentItem();
-      if (v && !v.favorited) toggleFavorite(v, $("#dock-fav-btn"), state.index);
+      if (v && !v.favorited) toggleFavorite(v, $("#dock-fav-btn"));
     }
 
     /* ---------- 操作栏贴着画面右侧 ---------- */
@@ -1628,6 +1676,8 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
     }
 
     export function pauseAll() {
+      ++state.playGen;
+      clearTimeout(state._playTimer);
       $$("#feed-track video").forEach((v) => {
         if (!v.getAttribute("src")) return;
         v.pause();
@@ -1638,6 +1688,7 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
     }
 
     export function playCurrent() {
+      if (!$("#app-shell").classList.contains("active") || !$("#page-feed").classList.contains("active")) return;
       syncVideoWindow();
       const slide = $(`#feed-track .video-slide[data-index="${state.index}"]`);
       const info = state.videos[state.index];
@@ -2022,6 +2073,7 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
       try {
         // refresh 接口本身已强制重扫并作废缓存,列表直接读新缓存即可(再带 refresh=true 会扫第二遍)
         await api("/api/videos/refresh", { method: "POST" });
+        document.dispatchEvent(new Event("nastok:catalog"));
         state.seed = null;
         await resetAndLoad();
         showFeedToast(`已刷新，共 ${state.total ?? 0} 个媒体`, 2000);
@@ -2201,7 +2253,7 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
       if (e.key === "l" || e.key === "L") {
         e.preventDefault();
         const v = currentItem();
-        if (v) toggleFavorite(v, $("#dock-fav-btn"), state.index);
+        if (v) toggleFavorite(v, $("#dock-fav-btn"));
         return;
       }
       if (e.key === "m" || e.key === "M") {

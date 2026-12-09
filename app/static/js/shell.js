@@ -1,7 +1,7 @@
 /* shell.js — 应用外壳:侧栏 / 底部导航 / 手机顶部标签 / 设置页入口 / 宽屏信息栏 */
 import { openAdmin } from './admin.js';
 import { isStaff, openChangePassword } from './auth.js';
-import { applyFilter, currentTabValue, downloadUrl, goTo, pauseAll, playCurrent, refreshLibraryOptions, showFeedToast, streamUrl, syncAccountUi, syncFeedTabSelect } from './feed.js';
+import { applyFilter, currentTabValue, downloadUrl, goTo, pauseAll, playCurrent, resumeFeed, refreshLibraryOptions, showFeedToast, streamUrl, syncAccountUi, syncFeedTabSelect } from './feed.js';
 import { MEDIA_MODE_ICON } from './icons.js';
 import { openSearch, posterAllowed, releasePosters } from './search.js';
 import { shareVideo, unshareVideo } from './share-page.js';
@@ -17,7 +17,7 @@ import { $, $$, api, copyText, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, fmtTim
     export function setView(view) {
       if (view === "feed") {
         showPage("page-feed");
-        playCurrent();
+        resumeFeed();
       } else if (view === "library") {
         openSearch({ focus: !isMobileFeed() });
       } else if (view === "me") {
@@ -56,7 +56,7 @@ import { $, $$, api, copyText, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, fmtTim
         if (on) el.setAttribute("aria-current", "page"); else el.removeAttribute("aria-current");
       });
       syncFeedTabSelect();
-      if (view && view !== "feed") pauseAll();
+      if (view !== "feed") pauseAll();
       if (view !== "library") releasePosters();
       if (view === "feed") renderInfoPanel();
     });
