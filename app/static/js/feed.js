@@ -2,7 +2,7 @@
 import { openAdmin } from './admin.js';
 import { isStaff, isSysadmin } from './auth.js';
 import { ERROR_ICON, ICON, PLAY_ICON } from './icons.js';
-import { bindGlobalProgress, bindMediaSession, bumpChrome, setAmbientSource, ensureAlbumImages, exitImmersive, fillAlbumTrack, getCurrentVideo, resumeWatchPos, revealChrome, saveWatchPos, setAlbumIndex, setMediaMode, setPlaybackRate, setPlayMode, setProgressUI, setDockTitle, syncMediaLabel, updateAlbumProgress, updateDockForKind } from './player.js';
+import { bindGlobalProgress, bindMediaSession, bumpChrome, setAmbientSource, ensureAlbumImages, loadStill, exitImmersive, fillAlbumTrack, getCurrentVideo, resumeWatchPos, revealChrome, saveWatchPos, setAlbumIndex, setMediaMode, setPlaybackRate, setPlayMode, setProgressUI, setDockTitle, syncMediaLabel, updateAlbumProgress, updateDockForKind } from './player.js';
 import { convertedUrl, conversionStatus, ensurePlan, invalidateMissingConversion, nativeContainer, startConversion } from './playback.js';
 import { shareVideo, unshareVideo } from './share-page.js';
 import { MEDIA_MODES, NEXT_PAGE_PREFETCH_THRESHOLD, VIDEO_KEEP_BEHIND, VIDEO_METADATA_AHEAD, albumImageCount, currentItem, itemKind, state } from './state.js';
@@ -344,8 +344,17 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
             showPage("page-login");
           } else {
             console.error(ex);
-            showFeedToast(ex.message || "加载视频失败，请重试", 2800);
-            if (initial) renderFeedEmpty();
+            if (initial) {
+              $("#feed-empty").classList.remove("hidden");
+              $("#feed-empty-title").textContent = "暂时无法加载媒体";
+              $("#feed-empty-sub").textContent = ex.status ? `请求失败（${ex.status}）` : "请检查网络和 NAS 连接";
+              const retry = document.createElement("button");
+              retry.type = "button";
+              retry.className = "btn btn-primary";
+              retry.textContent = "重新加载";
+              retry.onclick = () => resetAndLoad().catch(() => {});
+              $("#feed-empty-actions").replaceChildren(retry);
+            } else if (!quiet) showFeedToast("下一页暂时无法加载", 2800);
           }
           throw ex;
         } finally {
@@ -601,10 +610,10 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
         actions.appendChild(go);
       } else {
         const noLibs = Array.isArray(state.lastLibraryIds) && state.lastLibraryIds.length === 0;
-        title.textContent = noLibs ? "未分配存储库" : "暂无视频";
+        title.textContent = noLibs ? "未分配存储库" : "暂无媒体";
         sub.textContent = noLibs
           ? "请联系管理员为你分配可访问的存储库"
-          : "请将视频放入挂载目录，并确认存储库已启用";
+          : "请检查媒体类型和当前存储库";
         if (isStaff()) {
           const go = document.createElement("button");
           go.type = "button";
@@ -1038,17 +1047,28 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
           loadingCell.className = "album-slide";
           loadingCell.innerHTML = '<div class="spinner" style="margin:auto"></div>';
           albumTrack.appendChild(loadingCell);
-          ensureAlbumImages(i).then((imgs) => {
+          const fetchAlbum = () => ensureAlbumImages(i).then((imgs) => {
             if (!slide.isConnected) return;
             if (state.videos[i] !== v) return;
             if (imgs === null) {
-              // 拉取失败：显示可重试占位（下次重建 slide 会再拉），不缓存为「相册为空」
-              albumTrack.innerHTML =
-                '<div class="album-slide"><div class="error-msg" style="color:#fff;text-align:center">图片加载失败<br>稍后重试</div></div>';
+              albumTrack.replaceChildren();
+              const retry = document.createElement("button");
+              retry.type = "button";
+              retry.className = "btn btn-ghost still-retry";
+              retry.textContent = "重新加载相册";
+              retry.onclick = event => {
+                event.stopPropagation();
+                if (state.videos[i] !== v || !slide.isConnected) return;
+                retry.remove();
+                albumTrack.appendChild(loadingCell);
+                fetchAlbum();
+              };
+              slide.appendChild(retry);
               return;
             }
             fillAlbumTrack(slide, v, imgs || []);
           });
+          fetchAlbum();
         }
       } else {
         const img = document.createElement("img");
@@ -1056,8 +1076,8 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
         img.alt = v.title || "";
         img.draggable = false;
         img.loading = "lazy";
-        img.src = streamUrl(v);
         slide.appendChild(img);
+        loadStill(slide, img, streamUrl(v));
       }
 
       const meta = buildMeta(v);

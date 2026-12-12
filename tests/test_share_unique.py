@@ -220,3 +220,23 @@ def test_reuse_commits_dedupe_deletes(share_env):
         assert rows[0].token == "keep-me"
     finally:
         db2.close()
+
+
+def test_rotation_and_last_view(share_env):
+    from starlette.requests import Request
+    from fastapi import HTTPException
+
+    e = share_env
+    share, db = e["share"], e["db"]
+    body = share.CreateShareRequest(path=e["path"], max_views=1)
+    req = Request(dict(type="http", headers=[], client=("127.0.0.1", 1)))
+    for _ in range(2):
+        token = share.create_share(body, e["request"], db, e["user"])["token"]
+        # A second reader has already loaded the last available slot.
+        with sessionmaker(bind=e["engine"])() as other:
+            stale = share.get_active_share(other, token)
+            assert share.get_share_public(token, req, db)["view_count"] == 1
+            second = Request(dict(type="http", headers=[], client=("127.0.0.2", 2)))
+            with pytest.raises(HTTPException) as exc:
+                share.record_share_view(other, stale, second)
+            assert exc.value.status_code == 404

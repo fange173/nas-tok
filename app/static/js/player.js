@@ -82,6 +82,34 @@ import { $, $$, api, fmtTime, isMobileFeed, lsGet, lsSet } from './util.js';
       return item._imagesPromise;
     }
 
+    export function loadStill(slide, img, src) {
+      let attempt = 0;
+      img.onerror = () => {
+        if (!slide.contains(img)) return;
+        img.hidden = true;
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "btn btn-ghost still-retry";
+        button.textContent = "重试图片";
+        const sync = () => {
+          const track = slide.querySelector(".album-track");
+          button.hidden = !!track && track.children[Number(slide.dataset.albumIdx || 0)] !== img.parentElement;
+        };
+        sync();
+        button.onclick = e => {
+          e.stopPropagation();
+          button.remove();
+          img.hidden = false;
+          const url = new URL(src, location.href);
+          url.searchParams.set("_retry", String(++attempt));
+          img.src = url.href;
+        };
+        button.syncPosition = sync;
+        slide.appendChild(button);
+      };
+      img.src = src;
+    }
+
     export function fillAlbumTrack(slide, item, images) {
       const albumTrack = slide.querySelector(".album-track");
       if (!albumTrack) return;
@@ -101,8 +129,8 @@ import { $, $$, api, fmtTime, isMobileFeed, lsGet, lsSet } from './util.js';
         img.alt = im.title || "";
         img.draggable = false;
         img.loading = "lazy";
-        img.src = streamUrl(im);
         cell.appendChild(img);
+        loadStill(slide, img, streamUrl(im));
         albumTrack.appendChild(cell);
       });
       // 维持当前停留的图片位置
@@ -115,6 +143,7 @@ import { $, $$, api, fmtTime, isMobileFeed, lsGet, lsSet } from './util.js';
       const i = Math.min(count - 1, Math.max(0, idx));
       if (slide) {
         slide.dataset.albumIdx = String(i);
+        slide.querySelectorAll(".still-retry").forEach(button => button.syncPosition?.());
         const ind = slide.querySelector(".album-indicator");
         if (ind) {
           ind.textContent = `${i + 1} / ${count}`;

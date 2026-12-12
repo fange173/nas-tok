@@ -17,6 +17,7 @@ import { $, $$, api, escapeHtml, showPage } from './util.js';
     let _visible = false, _ready = false, _retryPage = 0;
     let _total = 0, _consumed = 0, _owner = null;
     const rows = new Map();
+    let anchor = null, duplicatePages = 0;
 
     /** 打开媒体库;focus 为真时聚焦搜索框(手机从底部导航进入时不弹键盘) */
     export function openSearch(opts = {}) {
@@ -28,9 +29,15 @@ import { $, $$, api, escapeHtml, showPage } from './util.js';
       if (!_ready || _q !== q || _lib !== (state.libraryId || null) || _owner !== state.user?.id) runSearch(q);
       else {
         observePosters($("#search-grid"));
+        if (anchor?.node.isConnected) {
+          $("#search-body").scrollTop = anchor.top;
+          anchor.node.focus({ preventScroll: true });
+          anchor = null;
+          opts = { ...opts, focus: false };
+        }
         ensureGridFill().catch(() => {});
       }
-      if (opts.focus) setTimeout(() => input.focus(), 60);
+      if (opts.focus) setTimeout(() => { if (_visible) input.focus(); }, 60);
     }
 
     function syncClearBtn() {
@@ -55,6 +62,8 @@ import { $, $$, api, escapeHtml, showPage } from './util.js';
       ++_gen;
       releasePosters();
       rows.clear();
+      anchor = null;
+      duplicatePages = 0;
       _ready = _loadingMore = _hasMore = false;
       _retryPage = _total = _consumed = 0;
       _q = _owner = null;
@@ -119,6 +128,17 @@ import { $, $$, api, escapeHtml, showPage } from './util.js';
         const fresh = rememberPage(data, page);
         $("#search-grid").insertAdjacentHTML("beforeend", fresh.map(resultCardHtml).join(""));
         observePosters($("#search-grid"));
+        duplicatePages = fresh.length ? 0 : duplicatePages + 1;
+        if (!fresh.length && _hasMore) {
+          if (duplicatePages < 3) {
+            _loadingMore = false;
+            return await loadMore();
+          }
+          duplicatePages = 0;
+          _retryPage = _page + 1;
+          $("#search-recovery-message").textContent = "媒体库有变化，继续查看后续内容";
+          $("#search-recovery").classList.remove("hidden");
+        }
         return fresh.length > 0;
       } catch (ex) {
         if (gen === _gen) showRetry(page, ex);
@@ -149,6 +169,7 @@ import { $, $$, api, escapeHtml, showPage } from './util.js';
       const kind = itemKind(v);
       const title = v.title || (v.path || "").split("/").pop() || "未命名";
       const iconFn = MEDIA_MODE_ICON[kind === "album" ? "images" : kind] || MEDIA_MODE_ICON.video;
+      const parent = (v.path || "").split("/").slice(0,-1).slice(-2).join(" / ");
       let cover;
       if (kind === "image") {
         cover = `<img src="${streamUrl(v)}" loading="lazy" alt="" />`;
@@ -166,46 +187,65 @@ import { $, $$, api, escapeHtml, showPage } from './util.js';
         <div class="search-card-cover">${cover}<span class="search-kind-badge">${KIND_LABEL[kind] || "视频"}</span></div>
         <div class="search-card-info">
           <div class="search-card-title">${escapeHtml(title)}</div>
-          <div class="search-card-path">${escapeHtml(v.path || "")}</div>
+          <div class="search-card-path" title="${escapeHtml(v.path || "")}">${escapeHtml(parent || KIND_LABEL[kind])}</div>
         </div>
       </div>`;
     }
 
     let _posterObserver = null;
+    const loadedPosters = new Set();
+    const nearPosters = new Set();
+
+    function unloadPoster(vid) {
+      loadedPosters.delete(vid);
+      vid.onloadeddata = vid.onerror = null;
+      vid.classList.remove("ready");
+      if (vid.hasAttribute("src")) {
+        vid.removeAttribute("src");
+        vid.load();
+      }
+    }
+
     function observePosters(root) {
-      const vids = root.querySelectorAll("video.search-card-poster[data-src]:not([data-observed])");
-      if (!vids.length) return;
-      if (!("IntersectionObserver" in window)) return; // 不支持则保持图标封面
+      if (!("IntersectionObserver" in window)) return;
       if (!_posterObserver) {
-        _posterObserver = new IntersectionObserver((entries) => {
-          entries.forEach((en) => {
-            if (!en.isIntersecting) return;
-            const vid = en.target;
-            _posterObserver.unobserve(vid);
-            vid.addEventListener("loadeddata", () => vid.classList.add("ready"), { once: true });
-            vid.addEventListener("error", () => vid.remove(), { once: true });
+        _posterObserver = new IntersectionObserver(entries => {
+          for (const {target:vid, isIntersecting} of entries) {
+            if (!vid.isConnected || !vid.dataset.observed || !_visible) continue;
+            if (!isIntersecting) { nearPosters.delete(vid); continue; }
+            nearPosters.add(vid);
+            loadedPosters.delete(vid);
+            loadedPosters.add(vid);
+            if (vid.hasAttribute("src")) continue;
+            vid.onloadeddata = () => vid.classList.add("ready");
+            vid.onerror = () => {
+              if (!vid.error) return;
+              _posterObserver.unobserve(vid);
+              nearPosters.delete(vid);
+              unloadPoster(vid);
+              vid.remove();
+            };
             vid.preload = "metadata";
             vid.src = vid.dataset.src;
-          });
+          }
+          // 留住附近几屏，返回浏览时不用立即重新下载。
+          for (const vid of loadedPosters) {
+            if (loadedPosters.size <= 24) break;
+            if (!nearPosters.has(vid)) unloadPoster(vid);
+          }
         }, { root: $("#search-body"), rootMargin: "200px 0px" });
       }
-      vids.forEach((vid) => {
+      root.querySelectorAll("video.search-card-poster[data-src]:not([data-observed])").forEach(vid => {
         vid.dataset.observed = "1";
         _posterObserver.observe(vid);
       });
     }
 
-    /** 离开搜索页时卸载封面视频,停止后台元数据请求;回来时重新观察可视区 */
     export function releasePosters() {
-      $$("#search-grid video.search-card-poster").forEach((vid) => {
-        if (_posterObserver) _posterObserver.unobserve(vid);
-        if (vid.getAttribute("src")) {
-          vid.removeAttribute("src");
-          try { vid.load(); } catch (_) {}
-          vid.classList.remove("ready");
-        }
-        delete vid.dataset.observed;
-      });
+      _posterObserver?.disconnect();
+      nearPosters.clear();
+      for (const vid of loadedPosters) unloadPoster(vid);
+      $$("#search-grid video.search-card-poster").forEach(vid => { delete vid.dataset.observed; });
     }
 
     function renderResults(items, q) {
@@ -223,8 +263,11 @@ import { $, $$, api, escapeHtml, showPage } from './util.js';
       observePosters(grid);
     }
 
-    function chooseResult(path) {
+    function chooseResult(card) {
+      const path = card.dataset.path;
+      if ($("#search-input").value.trim() !== _q) return;
       if (!_visible || !_ready || _owner !== state.user?.id || _lib !== (state.libraryId || null)) return;
+      anchor = {node:card, top:$("#search-body").scrollTop};
       openLibrarySelection({ rows: [...rows.values()], path, consumed: _consumed, total: _total, query: _q, mode: _mode });
     }
 
@@ -233,6 +276,7 @@ import { $, $$, api, escapeHtml, showPage } from './util.js';
         _visible = detail === "page-search";
         if (detail === "page-login") clearResults();
         else if (!_visible) {
+          releasePosters();
           clearTimeout(_timer);
           ++_gen;
           _loadingMore = false;
@@ -250,16 +294,22 @@ import { $, $$, api, escapeHtml, showPage } from './util.js';
         $("#search-recovery").classList.add("hidden");
         if (await loadMore()) await ensureGridFill();
       });
-      $("#search-input").addEventListener("input", () => {
+      $("#search-input").addEventListener("compositionend", e => {
+        clearTimeout(_timer);
+        const query = e.target.value;
+        _timer = setTimeout(() => runSearch(query), 320);
+      });
+      $("#search-input").addEventListener("input", e => {
         syncClearBtn();
         clearTimeout(_timer);
+        if (e.isComposing) return;
         const val = $("#search-input").value;
         const empty = !val.trim();
         if (empty && state.query) exitSearchFeed({ reload: true });
         _timer = setTimeout(() => runSearch(val), empty ? 80 : 320);
       });
       $("#search-input").addEventListener("keydown", (e) => {
-        if (e.key === "Enter") {
+        if (e.key === "Enter" && !e.isComposing) {
           e.preventDefault();
           clearTimeout(_timer);
           runSearch($("#search-input").value);
@@ -279,14 +329,14 @@ import { $, $$, api, escapeHtml, showPage } from './util.js';
       });
       $("#search-grid").addEventListener("click", (e) => {
         const card = e.target.closest(".search-card");
-        if (card) chooseResult(card.dataset.path);
+        if (card) chooseResult(card);
       });
       $("#search-grid").addEventListener("keydown", (e) => {
         if (e.key !== "Enter" && e.key !== " ") return;
         const card = e.target.closest(".search-card");
         if (card) {
           e.preventDefault();
-          chooseResult(card.dataset.path);
+          chooseResult(card);
         }
       });
       $("#search-filters").addEventListener("click", (e) => {

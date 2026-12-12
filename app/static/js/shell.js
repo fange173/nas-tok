@@ -3,7 +3,7 @@ import { openAdmin } from './admin.js';
 import { isStaff, openChangePassword } from './auth.js';
 import { applyFilter, currentTabValue, downloadUrl, goTo, pauseAll, playCurrent, resumeFeed, refreshLibraryOptions, showFeedToast, streamUrl, syncAccountUi, syncFeedTabSelect } from './feed.js';
 import { MEDIA_MODE_ICON } from './icons.js';
-import { openSearch, posterAllowed, releasePosters } from './search.js';
+import { openSearch, posterAllowed } from './search.js';
 import { shareVideo, unshareVideo } from './share-page.js';
 import { albumImageCount, currentItem, itemKind, state } from './state.js';
 import { openTagModal } from './tags.js';
@@ -43,7 +43,7 @@ import { $, $$, api, copyText, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, fmtTim
       if (btn) setView(btn.dataset.view);
     });
 
-    /** 页面切换后同步导航高亮;离开播放页时暂停,离开媒体库时释放封面视频 */
+    /** 页面切换后同步导航高亮;离开播放页时暂停 */
     document.addEventListener("nastok:page", (e) => {
       const id = e.detail;
       const view = Object.keys(VIEW_PAGE).find((k) => VIEW_PAGE[k] === id) || null;
@@ -57,7 +57,6 @@ import { $, $$, api, copyText, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, fmtTim
       });
       syncFeedTabSelect();
       if (view !== "feed") pauseAll();
-      if (view !== "library") releasePosters();
       if (view === "feed") renderInfoPanel();
     });
 

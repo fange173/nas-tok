@@ -199,14 +199,26 @@ function mountShareMedia(data, ctx) {
   video.classList.remove("hidden");
   video.muted = true;
   video.playsInline = video.controls = true;
+  let position = 0, paused = false, restoring = false;
+  video.ontimeupdate = () => {
+    if (!restoring && !video.error && Number.isFinite(video.currentTime)) position = video.currentTime;
+  };
+  video.onpause = () => { if (!restoring && !video.error) paused = true; };
+  video.onplay = () => { paused = false; };
   const load = () => {
     loading(ctx);
+    restoring = true;
+    video.onloadedmetadata = () => {
+      if (ctx !== current || !position || !(position < video.duration)) return;
+      try { video.currentTime = position; } catch { /* 不支持定位的媒体从头播放 */ }
+    };
     video.oncanplay = () => {
+      restoring = false;
       if (ctx !== current) return;
       video.oncanplay = null;
       ready();
       videoActions(true);
-      if (!document.hidden) video.play().catch(() => {});
+      if (!paused && !document.hidden) video.play().catch(() => {});
     };
     video.src = streamSource(data.stream_url, attempt++);
     video.load();
@@ -230,9 +242,11 @@ function validBody(data, ctx) {
 export async function openPublicShare(token) {
   bindShareControls();
   const ctx = { token, busy: false, retry: null };
+  clearInterval(current?.timer);
   current = ctx;
   showPage("page-share");
   const video = $("#share-video"), img = $("#share-image"), album = $("#share-album");
+  video.onloadedmetadata = video.ontimeupdate = video.onplay = video.onpause = null;
   video.oncanplay = video.onerror = img.onerror = img.onload = null;
   if (video.getAttribute("src")) { video.pause(); video.removeAttribute("src"); video.load(); }
   img.removeAttribute("src");
@@ -267,7 +281,7 @@ function updateShareMuteBtn() {
 
 async function submitSharePassword() {
   const ctx = current, input = $("#share-password-input"), err = $("#share-password-error");
-  if (!ctx || ctx.busy || $("#share-password-card").classList.contains("hidden")) return;
+  if (!ctx || ctx.busy || ctx.timer || $("#share-password-card").classList.contains("hidden")) return;
   if (!input.value) { err.textContent = "请输入密码"; input.focus(); return; }
   ctx.busy = true;
   const btn = $("#share-password-btn");
@@ -282,10 +296,20 @@ async function submitSharePassword() {
     input.value = "";
     mountShareMedia(data, ctx);
   } catch (ex) {
-    if (ctx === current) { err.textContent = ex.message || "解锁失败，请重试"; input.select(); }
+    if (ctx === current && ex.status === 429 && ex.retryAfter > 0) {
+      const until = Date.now() + ex.retryAfter * 1000;
+      const tick = () => {
+        if (current !== ctx) { clearInterval(ctx.timer); return; }
+        const left = Math.ceil((until - Date.now()) / 1000);
+        err.textContent = left > 0 ? `请在 ${left} 秒后重试` : "";
+        if (left <= 0) { clearInterval(ctx.timer); ctx.timer = null; btn.disabled = false; }
+      };
+      ctx.timer = setInterval(tick, 1000);
+      tick();
+    } else if (ctx === current) { err.textContent = ex.message || "解锁失败，请重试"; input.select(); }
   } finally {
     ctx.busy = false;
-    if (ctx === current) btn.disabled = false;
+    if (ctx === current && !ctx.timer) btn.disabled = false;
   }
 }
 

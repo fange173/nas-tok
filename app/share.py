@@ -15,7 +15,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update, or_, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -73,7 +73,7 @@ def _check_share_auth_allowed(key: str) -> None:
         _share_auth_failures[key] = window
         if len(window) >= SHARE_AUTH_MAX_FAILURES:
             remain = int(SHARE_AUTH_LOCK_SECONDS - (now - window[0])) + 1
-            raise HTTPException(status_code=429, detail=f"密码错误次数过多，请 {remain} 秒后再试")
+            raise HTTPException(status_code=429, detail=f"密码错误次数过多，请 {remain} 秒后再试", headers={"Retry-After": str(remain)})
 
 
 def _record_share_auth_failure(key: str) -> None:
@@ -192,25 +192,39 @@ def _require_unlocked(request: Request, share: ShareLink) -> None:
 
 
 def record_share_view(db: Session, share: ShareLink, request: Request) -> None:
-    """每次打开/拉流记一次 view_count；同一 IP 自然日只增加一次 unique_view_count。"""
-    ip = get_client_ip(request)
-    ip_h = _ip_hash(ip)
-    throttle_key = f"{ip_h}:{share.id}"
-    now = time.time()
+    """同一代链接按 IP 去重，成功提交后才开始计时。"""
+    ip_h = _ip_hash(get_client_ip(request))
+    token = share.token
+    throttle_key = f"{ip_h}:{token}"
     with _share_view_lock:
+        now = time.time()
         if now - _share_view_throttle.get(throttle_key, 0.0) < SHARE_VIEW_THROTTLE_SECONDS:
+            db.refresh(share)
+            if share.token != token or not share.is_active or _share_expired(share):
+                raise HTTPException(status_code=404, detail="分享不存在或已失效")
             return
+        _commit_share_view(db, share, request, ip_h)
         _share_view_throttle[throttle_key] = now
         if len(_share_view_throttle) > 5000:
             cutoff = now - SHARE_VIEW_THROTTLE_SECONDS
-            for k in list(_share_view_throttle.keys()):
+            for k in list(_share_view_throttle):
                 if _share_view_throttle[k] < cutoff:
                     _share_view_throttle.pop(k, None)
+
+
+def _commit_share_view(db: Session, share: ShareLink, request: Request, ip_h: str) -> None:
     ua = _ua_short(request.headers.get("user-agent", ""))
     day_start = utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
 
-    share.view_count = int(share.view_count or 0) + 1
-    share.last_viewed_at = utcnow()
+    count = func.coalesce(ShareLink.view_count, 0)
+    result = db.execute(update(ShareLink).where(
+        ShareLink.id == share.id, ShareLink.token == share.token, ShareLink.is_active.is_(True),
+        or_(ShareLink.expires_at.is_(None), ShareLink.expires_at > utcnow()),
+        or_(ShareLink.max_views.is_(None), count < ShareLink.max_views),
+    ).values(view_count=count + 1, last_viewed_at=utcnow()).execution_options(synchronize_session=False))
+    if result.rowcount != 1:
+        db.rollback()
+        raise HTTPException(status_code=404, detail="分享不存在或已失效")
 
     seen = db.scalar(
         select(ShareView.id)
@@ -222,7 +236,7 @@ def record_share_view(db: Session, share: ShareLink, request: Request) -> None:
         .limit(1)
     )
     if not seen:
-        share.unique_view_count = int(share.unique_view_count or 0) + 1
+        share.unique_view_count = func.coalesce(ShareLink.unique_view_count, 0) + 1
 
     db.add(
         ShareView(

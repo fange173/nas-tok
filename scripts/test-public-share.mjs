@@ -88,3 +88,39 @@ test("旧分享迟到时不覆盖当前项，取消静音不会自动起播",asy
   const v=el("share-video");assert.equal(v.src,"/api/share/new/stream");v.oncanplay();v.pause();
   el("share-mute-btn").onclick();assert.ok(v.paused);assert.ok(!v.muted);
 });
+
+test("分享视频断流后保留暂停位置，不重新计次", async () => {
+  const {open,el,requests} = await fixture(() => reply(body("resume","video")));
+  await open("resume");
+  const video = el("share-video");
+  video.oncanplay();
+  video.currentTime = 30;
+  video.ontimeupdate();
+  video.pause();
+  video.onpause();
+  video.onerror();
+  el("share-retry").onclick();
+  video.currentTime = 0;
+  video.duration = 90;
+  video.onloadedmetadata();
+  video.oncanplay();
+  assert.equal(video.currentTime,30);
+  assert.ok(video.paused);
+  assert.equal(requests.length,1);
+});
+
+test("分享等待期内回车不会重复提交，切换链接清除等待", async () => {
+  const {open,el,requests}=await fixture((url,opts)=>opts.method==="POST"
+    ? Response.json({detail:"稍后再试"},{status:429,headers:{"Retry-After":"30"}})
+    : reply({...body(url.split("/").pop()),needs_password:true}));
+  await open("one");
+  el("share-password-input").value=crypto.randomUUID();
+  await el("share-password-btn").onclick();
+  try {
+    assert.equal(el("share-password-btn").disabled,true);
+    await el("share-password-btn").onclick();
+    assert.equal(requests.length,2);
+  } finally { await open("two"); }
+  assert.equal(el("share-password-btn").disabled,false);
+  assert.equal(el("share-password-error").textContent,"");
+});

@@ -38,6 +38,7 @@
 .stat-v { margin-top: 8px; font-family: var(--font-display); font-size: 28px; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
 .stat-v small { margin-left: 2px; font-size: 15px; font-weight: 700; }
 .stat-s { margin-top: 6px; color: var(--fg-faint); font-size: var(--fs-sm); }
+.overview-status { grid-column: 1 / -1; display: flex; align-items: center; justify-content: center; gap: 12px; padding: 16px; color: var(--fg-muted); }
 .overview-cols { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 12px; }
 .box { min-width: 0; padding: 16px; border-radius: var(--r-md); background: var(--surface-2); }
 .box h4 { margin-bottom: 12px; font-size: var(--fs-md); }
@@ -55,6 +56,13 @@
 @media (max-width: 1100px) {
   .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .overview-cols { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 390px) {
+  .stat { padding: 12px; }
+  .stat-v { font-size: 23px; overflow-wrap: anywhere; }
+  .stat-v small { font-size: 12px; }
+  .stat-s { text-wrap: pretty; }
 }
 
 /* ---------- 工具条 / 提示 / 表单 ---------- */

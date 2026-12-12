@@ -34,6 +34,7 @@
         const detail = (data && data.detail) || res.statusText;
         const err = new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
         err.status = res.status;
+        if (res.status === 429) err.retryAfter = Number(res.headers.get("Retry-After"));
         err.data = data;
         // 会话过期统一回登录页（登录接口自身的 401 除外），避免各界面只反复弹「未登录」无法恢复
         if (res.status === 401 && !url.startsWith("/api/auth/login") && !url.startsWith("/api/share/")) {

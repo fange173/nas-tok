@@ -118,5 +118,15 @@
   .search-card-cover { border-radius: var(--r-sm); }
   .search-card-info { padding: 6px 4px 8px; }
   .search-card-title { font-size: 13px; }
-  .search-card-path { display: none; }
+  .search-card-path { display: block; }
+}
+
+.search-card:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+.search-card-info { text-align: start; }
+.search-card-path { margin-top: 4px; color: var(--fg-muted); }
+@media (max-width: 480px) {
+  .search-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 9px; }
+  .search-card { border: 0; background: transparent; }
+  .search-card-cover { border-radius: var(--r-md); }
+  .search-card-info { padding: 7px 3px 4px; }
 }

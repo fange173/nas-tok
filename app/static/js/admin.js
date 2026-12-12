@@ -161,17 +161,26 @@ import { $, $$, api, copyText, escapeHtml, fmtBytes, fmtUtc, scanModeLabel, show
     let _overviewSeq = 0;
     export async function loadOverview() {
       const seq = ++_overviewSeq;
+      const owner = state.user;
+      const current = () => seq === _overviewSeq && state.user === owner;
+      const stats = $("#overview-stats");
+      const columns = $("#panel-overview .overview-cols");
+      columns.classList.add("hidden");
+      stats.innerHTML = '<p class="overview-status" role="status">正在加载概览…</p>';
       try {
         const d = await api("/api/admin/overview");
-        if (seq !== _overviewSeq) return;
+        if (!current()) return;
         const m = d.media || {};
         const stat = (k, v, sub) => `<div class="stat"><div class="stat-k">${k}</div><div class="stat-v">${v}</div><div class="stat-s">${sub}</div></div>`;
+        const kinds = [["视频", m.video], ["图片", m.image], ["相册", m.album]]
+          .filter(([, count]) => count > 0)
+          .map(([label, count]) => `${label} ${count}`);
         const size = fmtBytes(m.bytes || 0).split(" ");
-        $("#overview-stats").innerHTML = [
-          stat("媒体", m.total ?? 0, `视频 ${m.video ?? 0} · 图片 ${m.image ?? 0} · 相册 ${m.album ?? 0}`),
+        stats.innerHTML = [
+          stat("媒体", m.total ?? 0, kinds.join(" · ")),
           stat("占用空间", `${escapeHtml(size[0])}<small>${escapeHtml(size[1] || "")}</small>`, `${(d.libraries || []).length} 个存储库`),
-          stat("用户", d.users?.total ?? 0, `近 24 小时 ${d.users?.viewers_24h ?? 0} 人观看`),
-          stat("有效分享", d.shares?.active ?? 0, d.shares?.expiring_7d ? `${d.shares.expiring_7d} 个将在 7 天内过期` : "近期没有将过期的分享"),
+          stat("用户", d.users?.total ?? 0, `24小时内 ${d.users?.viewers_24h ?? 0} 人观看`),
+          stat("有效分享", d.shares?.active ?? 0, d.shares?.expiring_7d ? `${d.shares.expiring_7d} 个将在 7 天内过期` : "7天内无到期分享"),
         ].join("");
         const libs = d.libraries || [];
         const maxBytes = Math.max(1, ...libs.map((l) => l.bytes || 0));
@@ -182,8 +191,11 @@ import { $, $$, api, copyText, escapeHtml, fmtBytes, fmtUtc, scanModeLabel, show
         $("#overview-activity").innerHTML = recent.length
           ? recent.map((r) => `<div class="act"><time>${escapeHtml(fmtUtc(r.created_at).slice(5, 16))}</time><span><b>${escapeHtml(r.username)}</b> ${escapeHtml(ACTION_LABEL[r.action] || r.action)} · ${escapeHtml(r.detail || "")}</span></div>`).join("")
           : '<p class="box-empty">暂无操作记录</p>';
-      } catch (ex) {
-        if (seq === _overviewSeq) showAdminToast(ex.message || "加载概览失败");
+        columns.classList.remove("hidden");
+      } catch {
+        if (!current()) return;
+        stats.innerHTML = '<div class="overview-status"><span role="alert">概览加载失败</span><button type="button" class="btn btn-ghost btn-sm">重试</button></div>';
+        stats.querySelector("button").onclick = loadOverview;
       }
     }
 
