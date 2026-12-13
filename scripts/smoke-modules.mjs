@@ -54,8 +54,13 @@ globalThis.localStorage = {
 globalThis.location = { pathname: "/", href: "http://x/", origin: "http://x" };
 // node >= 21 自带只读 navigator,无需注入;代码内对 navigator.* 均有判空
 globalThis.matchMedia = () => ({ matches: false, media: "", addEventListener: noop });
+const progress = Object.assign(new EventTarget(), fakeEl(), {
+  addEventListener: EventTarget.prototype.addEventListener,
+  getBoundingClientRect: () => ({ left:0, width:320 }),
+  setAttribute(name, value) { this[name] = value; },
+});
 globalThis.document = {
-  querySelector: () => fakeEl(),
+  querySelector: selector => selector === "#global-progress" ? progress : fakeEl(),
   querySelectorAll: () => [],
   getElementById: () => fakeEl(),
   createElement: () => fakeEl(),
@@ -221,6 +226,26 @@ input.value = "落日";
 search.openSearch();
 assert.equal(input.value, "落日");
 Object.assign(document, { addEventListener, dispatchEvent });
+document.querySelector = query;
+
+// 第二根手指和右键都不应抢走进度条，读屏值随有效拖动更新。
+const video = { duration:20, currentTime:0 };
+document.querySelector = selector => selector.startsWith("#feed-track .video-slide") ? { querySelector: () => video } : query(selector);
+state.videos = [{ kind:"video" }];
+state.index = 0;
+const sendPointer = (type, pointerId, clientX, button=0) => progress.dispatchEvent(Object.assign(
+  new Event(type), { pointerId, clientX, button, isPrimary:pointerId===1 }));
+sendPointer("pointerdown", 1, 80);
+sendPointer("pointerdown", 2, 250);
+sendPointer("pointerup", 2, 250);
+assert.equal(state.scrubbing, true);
+assert.equal(video.currentTime, 5);
+sendPointer("pointermove", 1, 160);
+sendPointer("lostpointercapture", 1, 160);
+sendPointer("pointerdown", 1, 250, 2);
+assert.equal(state.scrubbing, false);
+assert.equal(video.currentTime, 10);
+assert.equal(progress["aria-valuenow"], "50");
 document.querySelector = query;
 
 // 顶层副作用(事件绑定/bootstrap())已在 import 时执行过;至此无异常即通过

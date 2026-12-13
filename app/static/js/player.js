@@ -570,8 +570,6 @@ import { $, $$, api, fmtTime, isMobileFeed, lsGet, lsSet } from './util.js';
           state._lastProgressPct = pct;
           setProgressUI(pct);
           syncScrubTime(video.currentTime, video.duration);
-          const bar = $("#global-progress");
-          if (bar) bar.setAttribute("aria-valuenow", String(Math.round(pct)));
           // 每 ~8s 存一次续播位置;旧写法按「秒数 %8==0」判断,同一秒内 rAF 会触发多次整表 JSON 读写
           const path = video.dataset.path;
           if (path && Math.abs(video.currentTime - (state._lastPosSave || 0)) >= 8) {
@@ -592,7 +590,8 @@ import { $, $$, api, fmtTime, isMobileFeed, lsGet, lsSet } from './util.js';
     }
 
     export function setProgressUI(pct) {
-      const p = Math.min(100, Math.max(0, pct));
+      const p = Number.isFinite(pct) ? Math.min(100, Math.max(0, pct)) : 0;
+      $("#global-progress").setAttribute("aria-valuenow", String(Math.round(p)));
       $("#global-progress-fill").style.width = p + "%";
       const thumb = $("#global-progress-thumb");
       if (thumb) thumb.style.left = p + "%";
@@ -602,6 +601,7 @@ import { $, $$, api, fmtTime, isMobileFeed, lsGet, lsSet } from './util.js';
       const bar = $("#global-progress");
       if (!bar) return;
       const rect = bar.getBoundingClientRect();
+      if (!rect.width) return;
       const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
       const item = currentItem();
       const kind = itemKind(item);
@@ -627,6 +627,7 @@ import { $, $$, api, fmtTime, isMobileFeed, lsGet, lsSet } from './util.js';
       const bar = $("#global-progress");
       if (!bar) return;
 
+      let pointerId = null;
       const onStart = (clientX) => {
         state.scrubbing = true;
         bar.classList.add("is-dragging");
@@ -634,12 +635,9 @@ import { $, $$, api, fmtTime, isMobileFeed, lsGet, lsSet } from './util.js';
         revealChrome();
         seekFromClientX(clientX);
       };
-      const onMove = (clientX) => {
-        if (!state.scrubbing) return;
-        seekFromClientX(clientX);
-      };
-      const onEnd = () => {
-        if (!state.scrubbing) return;
+      const onEnd = (ev) => {
+        if (ev.pointerId !== pointerId) return;
+        pointerId = null;
         state.scrubbing = false;
         bar.classList.remove("is-dragging");
         $("#bottom-dock").classList.remove("is-scrubbing");
@@ -647,13 +645,14 @@ import { $, $$, api, fmtTime, isMobileFeed, lsGet, lsSet } from './util.js';
       };
 
       bar.addEventListener("pointerdown", (ev) => {
+        if (pointerId !== null || !ev.isPrimary || ev.button !== 0) return;
         ev.preventDefault();
         bar.setPointerCapture(ev.pointerId);
+        pointerId = ev.pointerId;
         onStart(ev.clientX);
       });
       bar.addEventListener("pointermove", (ev) => {
-        if (!state.scrubbing) return;
-        onMove(ev.clientX);
+        if (ev.pointerId === pointerId) seekFromClientX(ev.clientX);
       });
       bar.addEventListener("pointerup", onEnd);
       bar.addEventListener("pointercancel", onEnd);
