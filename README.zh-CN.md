@@ -102,7 +102,7 @@ uvicorn app.main:app --env-file .env --reload --port 8080
 | `SHARE_AUTH_MAX_FAILURES` | `10` | 分享密码同 IP 连续错误次数上限(超限锁定) |
 | `SHARE_AUTH_LOCK_SECONDS` | `300` | 分享密码错误锁定窗口秒数 |
 | `TRANSCODE_CACHE_DIR` | `/app/data/transcode` | 格式转换缓存目录 |
-| `TRANSCODE_CACHE_MAX_GB` | `20` | 转换缓存容量上限（GB），超出按最近使用淘汰 |
+| `TRANSCODE_CACHE_MAX_GB` | `20` | 缓存上限初始值（GB），后台保存的设置优先 |
 | `TRANSCODE_HWACCEL` | `auto` | `auto`：有 `/dev/dri` 就用 Intel 核显硬件转码；`vaapi`：强制尝试；`none`：只用 CPU |
 | `TRANSCODE_VAAPI_DEVICE` | `/dev/dri/renderD128` | VAAPI 渲染节点 |
 | `TRUST_PROXY_HEADERS` | `false` | 仅在反代后设 `true`（信任 XFF） |
@@ -160,6 +160,7 @@ docker-compose.yml · Dockerfile · .github/workflows/ci.yml
 | `GET` `POST` | `/api/share/{token}` `/auth` `/stream` | 公开页、密码解锁、拉流 |
 | `POST` | `/api/admin/backup` `/restore` | 系统管理员快照下载 / 恢复 |
 | `GET` `POST` | `/api/media-trash` `/{id}/restore` `/purge` `/retention` | 管理员查看和恢复，系统管理员可清理和设置期限 |
+| `GET` `PUT` `POST` | `/api/admin/transcode` `/settings` `/control` `/cache` | 系统管理员查看任务、保存计划、控制队列及清理缓存 |
 | `GET` | `/api/health` | `{ok, db, media}`，库或媒体根异常时 503 |
 
 ## 测试
@@ -169,6 +170,19 @@ pip install -r requirements-dev.txt
 pytest -q
 node scripts/smoke-modules.mjs
 ```
+
+## 后台预转码
+
+系统管理员打开「管理后台 → 转码管理」。播放时自动转换默认开启，后台预转码默认关闭。关闭按需转换仍可播放兼容原片和已有副本。所有转换都保留原片。
+
+1. 选择扫描范围和兼容策略。未勾选存储库时检查全部已授权且启用的库。通用兼容优先直放H.264 8bit，必要时只转封装或转换音轨，其他编码生成H.264副本。主要设备支持HEVC时可选择保留HEVC。
+2. **手动**点击「立即扫描」，也可在「存储库」中对单个库点击「扫描转码」。检查数量和空间预估，开启后台预转码并保存后，点击「立即转码」或「加入计划」。立即执行不受时段限制。
+3. **自动**选择计划内扫描。默认每天01:00至06:00，可按星期添加多个时段，跨夜按开始日计算。使用服务器本地时间，Compose默认为上海时区。计划开始及窗口内每30分钟检查一次。勾选仅新增会先登记存量，此后只处理新增和变更文件。最近一分钟内仍在写入的文件留到下次检查。
+4. 后台逐个执行。窗口结束允许当前文件完成。点播可接管相同任务，其他完整转码点播优先。暂停、重启或让位后，未完成文件重新转换，不保留半成品。转换失败最多自动尝试3次，也可在任务列表手动重试。
+
+默认缓存上限20GB，磁盘预留2GB。后台空间不足时等待，不循环淘汰重转。点播仍按最近使用淘汰缓存。清理前核对数量和容量，清空不会删除原片、队列或设置。清理后可手动全量扫描补齐副本。
+
+仅运行一个应用进程。挂载独立、私有且可写的 `TRANSCODE_CACHE_DIR`，放在媒体库之外。设置、增量索引与任务记录保存在其中的 `.nastok-tasks.json`，不要手动清空整个目录。SQLite备份不包含转换目录。
 
 ## 播放偏好
 

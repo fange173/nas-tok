@@ -337,6 +337,7 @@
             <nav class="admin-tabs">
               <button type="button" data-panel="overview" class="active">概览</button>
               <button type="button" data-panel="libs">存储库</button>
+              <button type="button" data-panel="transcode" class="hidden" id="admin-transcode-tab">转码管理</button>
               <button type="button" data-panel="users">用户</button>
               <button type="button" data-panel="tags">标记</button>
               <button type="button" data-panel="shares">分享</button>
@@ -417,6 +418,82 @@
               <tbody id="users-tbody"></tbody>
             </table>
           </div>
+        </div>
+
+        <div class="panel" id="panel-transcode">
+          <div id="tc-info" class="hint-box" role="status">正在读取转码状态…</div>
+          <div class="tc-grid">
+            <section class="box">
+              <h4>后台任务</h4>
+              <strong id="tc-status"></strong>
+              <p id="tc-schedule"></p>
+              <div class="toolbar">
+                <button class="btn btn-primary btn-sm" id="tc-scan">立即扫描</button>
+                <button class="btn btn-ghost btn-sm" id="tc-pause">暂停</button>
+                <button class="btn btn-ghost btn-sm" id="tc-cancel">取消队列</button>
+              </div>
+            </section>
+            <section class="box">
+              <h4>转换缓存</h4>
+              <strong id="tc-usage"></strong>
+              <progress id="tc-bar" max="100" value="0" aria-label="缓存使用率"></progress>
+              <p id="tc-free"></p>
+              <div class="toolbar">
+                <button class="btn btn-ghost btn-sm" id="tc-stale">清理失效缓存</button>
+                <button class="btn btn-danger-ghost btn-sm" id="tc-clear">清空缓存</button>
+              </div>
+            </section>
+          </div>
+          <section class="box hidden" id="tc-preview">
+            <h4>手动扫描结果</h4>
+            <p id="tc-result"></p>
+            <div class="toolbar">
+              <button class="btn btn-primary btn-sm" id="tc-now">立即转码</button>
+              <button class="btn btn-ghost btn-sm" id="tc-queue">加入计划</button>
+            </div>
+          </section>
+          <form id="tc-settings" class="box">
+            <h4>播放与扫描</h4>
+            <div class="tc-grid">
+              <label class="tc-toggle">播放时自动转换<span class="switch"><input type="checkbox" id="tc-demand"><span></span></span></label>
+              <label class="tc-toggle">后台预转码<span class="switch"><input type="checkbox" id="tc-enabled"><span></span></span></label>
+            </div>
+            <div class="tc-grid">
+              <label>扫描方式<select id="tc-auto"><option value="manual">仅手动扫描</option><option value="auto">计划时段内每30分钟扫描</option></select></label>
+              <label>兼容策略<select id="tc-profile"><option value="compatible">通用兼容 · H.264</option><option value="hevc">保留 HEVC</option></select></label>
+            </div>
+            <label class="tc-new"><input id="tc-new" type="checkbox"> 自动扫描只处理今后新增或变化的视频</label>
+            <p>自动模式可先登记存量，仅处理后续变化。手动扫描始终全量检查，只生成清单。</p>
+            <h4>扫描范围</h4>
+            <div id="tc-libraries"></div>
+            <p>不勾选时包含所有已授权的启用库。转换只生成播放副本，原片保持不变。</p>
+            <h4>执行计划 <small id="tc-zone"></small></h4>
+            <div id="tc-windows"></div>
+            <button type="button" class="btn btn-ghost btn-sm" id="tc-add">＋ 添加时段</button>
+            <p>按开始日计算，结束时间较早表示跨夜。时段结束时完成当前文件后停下，立即转码不受时段限制。</p>
+            <div class="tc-grid">
+              <label>缓存上限（GB）<input id="tc-limit" required type="number" min="0.1" step="0.1" max="100000"></label>
+              <label>磁盘至少保留（GB）<input id="tc-reserve" required type="number" min="0.1" step="0.1" max="100000"></label>
+            </div>
+            <button class="btn btn-primary btn-sm" id="tc-save">保存设置</button>
+          </form>
+          <section id="tc-jobs">
+            <div class="toolbar">
+              <h4>任务列表</h4>
+              <select id="tc-filter" aria-label="任务状态"></select>
+              <button class="btn btn-ghost btn-sm" id="tc-retry">重试失败项</button>
+            </div>
+            <p id="tc-summary"></p>
+            <div class="table-wrap"><table>
+              <thead><tr><th>视频</th><th>方式</th><th>状态</th><th>详情</th><th>操作</th></tr></thead>
+              <tbody id="tc-rows"></tbody>
+            </table></div>
+            <div class="toolbar" id="tc-pages">
+              <button class="btn btn-ghost btn-sm" id="tc-prev">上一页</button>
+              <span id="tc-page"></span>
+              <button class="btn btn-ghost btn-sm" id="tc-next">下一页</button>
+            </div>
+          </section>
         </div>
 
         <div class="panel" id="panel-libs">

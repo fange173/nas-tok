@@ -10,14 +10,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
+import re
 import shutil
 import subprocess
 import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from app.slog import slog
 
@@ -32,7 +34,10 @@ def _default_cache_dir() -> Path:
 
 
 CACHE_DIR = Path(os.getenv("TRANSCODE_CACHE_DIR") or _default_cache_dir())
+ON_DEMAND = True
+RESERVE_BYTES = 2 * 1024**3
 CACHE_MAX_BYTES = int(float(os.getenv("TRANSCODE_CACHE_MAX_GB", "20")) * 1024**3)
+DEFAULT_MAX_BYTES = CACHE_MAX_BYTES
 # auto:有 /dev/dri 渲染节点且探测可用时用 VAAPI;vaapi:强制尝试;none:只用软件编码
 HWACCEL = os.getenv("TRANSCODE_HWACCEL", "auto").strip().lower()
 VAAPI_DEVICE = os.getenv("TRANSCODE_VAAPI_DEVICE", "/dev/dri/renderD128")
@@ -90,9 +95,14 @@ def probe(path: Path) -> Optional[dict]:
     v = next((s for s in streams if s.get("codec_type") == "video" and not (s.get("disposition") or {}).get("attached_pic")), None)
     a = next((s for s in streams if s.get("codec_type") == "audio"), None)
     fmt = data.get("format") or {}
+    try:
+        value = float(fmt.get("duration") or 0)
+        duration = value if math.isfinite(value) and value > 0 else None
+    except (TypeError, ValueError):
+        duration = None
     summary = {
         "container": (fmt.get("format_name") or "").split(",")[0],
-        "duration": float(fmt.get("duration") or 0) or None,
+        "duration": duration,
         "video": None if not v else {
             "codec": v.get("codec_name") or "",
             "profile": v.get("profile") or "",
@@ -124,6 +134,10 @@ class Job:
     error: str = ""
     encoder: str = ""
     started: float = field(default_factory=time.time)
+    background: bool = False
+    guard: Optional[Callable[[], bool]] = None
+    interrupted: str = ""
+    required_bytes: int = 0
 
 
 _jobs_lock = threading.Lock()
@@ -137,15 +151,22 @@ def _cache_key(path: Path, mode: str) -> str:
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()
 
 
-def cached_output(path: Path, mode: str) -> Optional[Path]:
+def cached_output(path: Path, mode: str, *, touch=True) -> Optional[Path]:
     """已完成的转换文件;命中时刷新访问时间供淘汰排序。"""
     if mode not in MODES:
         return None
     try:
+        check_cache_dir()
         out = CACHE_DIR / f"{_cache_key(path, mode)}.mp4"
+    except (OSError, ValueError):
+        return None
+    try:
+        found = not out.is_symlink() and out.is_file() and out.stat().st_size > 0
     except OSError:
         return None
-    if out.is_file():
+    if found:
+        if not touch:
+            return out
         try:
             os.utime(out, None)
         except OSError:
@@ -161,7 +182,7 @@ def status(path: Path, mode: str) -> dict:
         if job and job.status in ("queued", "running"):
             return _job_status(job)
     # 磁盘才是完成状态的依据；检查放在读作业之后，避免刚落盘时误报 none。
-    if cached_output(path, mode):
+    if cached_output(path, mode, touch=False):
         return {"mode": mode, "status": "done", "progress": 1.0}
     if job and job.status == "error":
         return _job_status(job)
@@ -169,30 +190,57 @@ def status(path: Path, mode: str) -> dict:
 
 
 def _job_status(job: Job) -> dict:
-    return {"mode": job.mode, "status": job.status, "progress": round(job.progress, 3), "error": job.error}
+    return {"mode": job.mode, "status": job.status, "progress": round(job.progress, 3),
+            "error": job.error, "encoder": job.encoder}
+
+
+class DemandDisabled(Exception):
+    """管理员关闭了按需转换。"""
 
 
 class QueueFull(Exception):
     """排队中的转换任务过多。"""
 
 
-def start(path: Path, mode: str) -> dict:
+def interrupt(key, reason="暂停"):
+    with _jobs_lock:
+        job = _jobs.get(key)
+        if job and job.background and job.status in ("queued", "running"):
+            job.interrupted = reason
+
+
+def start(path: Path, mode: str, *, guard=None, expected_key=None) -> dict:
     """确保转换任务存在(已完成或进行中则直接返回状态);排队过多时抛 QueueFull。"""
     if mode not in MODES:
         raise ValueError("unknown mode")
-    if cached_output(path, mode):
+    if cached_output(path, mode, touch=False):
         return status(path, mode)
+    background = guard is not None
     key = _cache_key(path, mode)
+    if expected_key and expected_key != key:
+        raise FileNotFoundError("原片已变化")
     with _jobs_lock:
         job = _jobs.get(key)
         if job and job.status in ("queued", "running"):
+            if not background:
+                if job.interrupted:
+                    raise QueueFull()
+                job.background = False
             return _job_status(job)
+        active = [j for j in _jobs.values() if j.status in ("queued", "running")]
+        if background and active:
+            raise QueueFull()
+        if not background and not ON_DEMAND:
+            raise DemandDisabled()
         now = time.time()
         for k in [k for k, j in _jobs.items() if j.status in ("done", "error") and now - j.started > _JOB_KEEP_SECONDS]:
             _jobs.pop(k, None)
-        if sum(1 for j in _jobs.values() if j.status in ("queued", "running")) >= MAX_PENDING:
+        if sum(not j.background for j in active) >= MAX_PENDING:
             raise QueueFull()
-        job = Job(key=key, mode=mode, out=CACHE_DIR / f"{key}.mp4")
+        for other in active:
+            if other.background and other.mode == mode == "transcode":
+                other.interrupted = "点播优先"
+        job = Job(key=key, mode=mode, out=CACHE_DIR / f"{key}.mp4", guard=guard, background=background)
         _jobs[key] = job
     threading.Thread(target=_run_job, args=(job, path), daemon=True, name=f"transcode-{key[:8]}").start()
     return status(path, mode)
@@ -235,7 +283,7 @@ def _audio_args(info: dict) -> list[str]:
 def _commands(mode: str, src: Path, dst: Path, info: dict) -> list[tuple[str, list[str]]]:
     """按优先级返回候选命令 [(编码器名, argv)],前一个失败时尝试下一个。"""
     base = [FFMPEG, "-nostdin", "-y", "-v", "error", "-progress", "pipe:1", "-nostats"]
-    tail = ["-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-movflags", "+faststart", "-f", "mp4", str(dst)]
+    tail = ["-map", "0:V:0", "-map", "0:a:0?", "-sn", "-dn", "-movflags", "+faststart", "-f", "mp4", str(dst)]
     audio = _audio_args(info)
     if mode == "remux":
         video = ["-c:v", "copy"]
@@ -263,51 +311,145 @@ def _commands(mode: str, src: Path, dst: Path, info: dict) -> list[tuple[str, li
 def _run_job(job: Job, src: Path) -> None:
     try:
         _convert(job, src)
-    except (OSError, ValueError) as exc:
+    except Exception as exc:
         job.error = f"转换未完成：{type(exc).__name__}"
         job.status = "error"
         slog("transcode_failed", mode=job.mode, error=job.error)
 
 
+def check_cache_dir():
+    from app.video_handler import MEDIA_ROOT
+
+    root = CACHE_DIR.resolve()
+    if root.is_relative_to(MEDIA_ROOT) or MEDIA_ROOT.is_relative_to(root):
+        raise ValueError("转换目录必须位于媒体库之外")
+
+
+def outputs():
+    """只管理本服务键名格式的常规文件，排除临时文件和软链接。"""
+    check_cache_dir()
+    for path in CACHE_DIR.glob("*.mp4"):
+        if re.fullmatch(r"[0-9a-f]{40}\.mp4", path.name) and not path.is_symlink() and path.is_file():
+            yield path
+
+
+def usage():
+    total = count = 0
+    for path in outputs():
+        try:
+            total += path.stat().st_size
+            count += 1
+        except FileNotFoundError:
+            continue
+    return total, count
+
+
+def available_budget():
+    return min(shutil.disk_usage(CACHE_DIR).free - RESERVE_BYTES, CACHE_MAX_BYTES - usage()[0])
+
+
+def space_error(extra=0, *, background=True):
+    if shutil.disk_usage(CACHE_DIR).free < RESERVE_BYTES + extra:
+        return "磁盘剩余空间不足"
+    if background and usage()[0] + extra > CACHE_MAX_BYTES:
+        return "转换缓存已达上限"
+    return ""
+
+
+def _encode(job, argv, duration, tmp):
+    # 合并输出，避免错误管道写满后阻塞进度读取。
+    capacity = CACHE_MAX_BYTES - usage()[0] if job.background else None
+    with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True, errors="replace") as proc:
+        errors = []
+
+        def progress():
+            for line in proc.stdout:
+                if line.startswith("out_time_us=") and duration:
+                    try:
+                        job.progress = max(0, min(0.99, int(line.split("=", 1)[1]) / 1e6 / duration))
+                    except ValueError:
+                        pass
+                elif "=" not in line and line.strip():
+                    errors[:] = [line.strip()[:200]]
+
+        reader = threading.Thread(target=progress, daemon=True)
+        reader.start()
+        try:
+            while proc.poll() is None:
+                if job.interrupted:
+                    break
+                try:
+                    proc.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    job.required_bytes = tmp.stat().st_size if tmp.exists() else 0
+                    if shutil.disk_usage(CACHE_DIR).free < RESERVE_BYTES:
+                        job.interrupted = "磁盘剩余空间不足"
+                    elif job.background and job.required_bytes > capacity:
+                        job.interrupted = "转换缓存已达上限"
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+            reader.join()
+        return proc.returncode, errors[0] if errors else f"ffmpeg 退出码 {proc.returncode}"
+
+
 def _convert(job: Job, src: Path) -> None:
     with _SLOTS[job.mode]:
         job.status = "running"
-        info = probe(src) or {}
-        duration = info.get("duration") or 0
+        check_cache_dir()
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
         tmp = job.out.with_suffix(".part.mp4")
-        last_err = ""
+        if tmp.is_symlink() or (tmp.exists() and tmp.stat().st_nlink > 1):
+            raise ValueError("非法缓存路径")
+        if job.interrupted:
+            job.error = job.interrupted
+            job.status = "error"
+            return
+        info = probe(src) or {}
+        last_err = "转换失败"
         for name, argv in _commands(job.mode, src, tmp, info):
+            if job.interrupted:
+                break
+            if _cache_key(src, job.mode) != job.key or (job.guard and not job.guard()):
+                last_err = "原片或存储库权限已变化"
+                break
+            limit_error = space_error(background=job.background)
+            if limit_error:
+                job.interrupted = limit_error
+            if job.interrupted:
+                break
             job.encoder = name
             job.progress = 0.0
             try:
-                proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-                for line in proc.stdout:
-                    if line.startswith("out_time_us=") and duration:
-                        try:
-                            job.progress = min(0.99, int(line.split("=", 1)[1]) / 1e6 / duration)
-                        except ValueError:
-                            pass
-                err = proc.stderr.read()
-                code = proc.wait()
-            except OSError as exc:
-                code, err = -1, str(exc)
-            if code == 0 and tmp.is_file() and tmp.stat().st_size > 0:
+                code, last_err = _encode(job, argv, info.get("duration"), tmp)
+                if job.interrupted:
+                    break
+                if code or not tmp.is_file() or not tmp.stat().st_size:
+                    continue
                 with _publish_lock:
+                    if _cache_key(src, job.mode) != job.key or (job.guard and not job.guard()):
+                        last_err = "原片或存储库权限已变化"
+                        break
+                    job.required_bytes = tmp.stat().st_size
+                    if shutil.disk_usage(CACHE_DIR).free < RESERVE_BYTES:
+                        job.interrupted = "磁盘剩余空间不足"
+                    elif job.background and usage()[0] + job.required_bytes > CACHE_MAX_BYTES:
+                        job.interrupted = "转换缓存已达上限"
+                    if job.interrupted:
+                        break
                     os.replace(tmp, job.out)
-                    _evict(keep=job.out)
+                    if not job.background:
+                        _evict(keep=job.out)
                     job.progress = 1.0
                     job.status = "done"
                 slog("transcode_done", mode=job.mode, encoder=name, secs=round(time.time() - job.started, 1))
                 return
-            last_err = (err or "").strip().splitlines()[-1:] or [f"exit {code}"]
-            last_err = last_err[0][:200]
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
+            finally:
+                tmp.unlink(missing_ok=True)
+        job.error = job.interrupted or last_err
         job.status = "error"
-        job.error = last_err or "转换失败"
         slog("transcode_failed", mode=job.mode, error=job.error)
 
 
@@ -316,12 +458,20 @@ def _evict(keep: Optional[Path] = None) -> None:
     now = time.time()
     for part in CACHE_DIR.glob("*.part.mp4"):
         try:
+            if not re.fullmatch(r"[0-9a-f]{40}\.part\.mp4", part.name) or part.is_symlink():
+                continue
+            with _jobs_lock:
+                job = _jobs.get(part.name[:40])
+                if job and job.status in ("queued", "running"):
+                    continue
             if now - part.stat().st_mtime > 86400:
                 part.unlink()
         except OSError:
             pass
     try:
-        files = [f for f in CACHE_DIR.glob("*.mp4") if not f.name.endswith(".part.mp4")]
+        files = list(outputs())
+        if keep and keep not in files:
+            files.append(keep)
         stats = [(f, f.stat()) for f in files]
     except OSError:
         return

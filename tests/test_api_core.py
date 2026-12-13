@@ -614,3 +614,77 @@ def test_archive_survives_audit_commit_failure(trash_web, monkeypatch):
             trash_policy.purge(db, rows)
     assert recycle.get_archive(item).is_file()
     assert not list(recycle._bin().glob("*.purging"))
+
+
+@pytest.fixture()
+def conversions(web, tmp_path, monkeypatch):
+    from app import transcode as tc, transcode_plan
+    from app.transcode_worker import Worker
+
+    monkeypatch.setattr(tc, "CACHE_DIR", tmp_path / "conversion")
+    monkeypatch.setattr(tc, "_jobs", {})
+    monkeypatch.setattr(tc, "ON_DEMAND", True)
+    monkeypatch.setattr(tc, "CACHE_MAX_BYTES", tc.DEFAULT_MAX_BYTES)
+    monkeypatch.setattr(tc, "RESERVE_BYTES", 2 * 1024**3)
+    monkeypatch.setattr(tc, "available", lambda: True)
+    monkeypatch.setattr(tc, "_vaapi_usable", lambda: False)
+    monkeypatch.setattr(transcode_plan, "SessionLocal", web["session"])
+    service = Worker()
+    web["main"].app.state.conversion = service
+    return web["client"], service, tc
+
+
+def test_conversion_admin_permissions_and_settings(web, conversions):
+    c, service, tc = conversions
+    url = "/api/admin/transcode"
+    assert c.get(url).status_code == 401
+    with web["session"]() as db:
+        User = web["database"].User
+        db.add(User(username="gltest_operator", password_hash=User.hash_password("admin123"),
+                    role="admin", is_active=True))
+        db.commit()
+    _login(c, "gltest_operator")
+    assert c.get(url).status_code == 403
+    assert c.put(url + "/settings", json={"enabled": True}).status_code == 403
+    assert c.post(url + "/control", json={"action": "scan"}).status_code == 403
+    assert c.post(url + "/cache", json={"kind": "all"}).status_code == 403
+    _login(c)
+    cfg = c.get(url).json()["settings"]
+    assert cfg["on_demand"] and not cfg["enabled"]
+    assert c.put(url + "/settings", json={"libraries": [99999]}).status_code == 403
+    assert c.put(url + "/settings", json={"windows": []}).status_code == 422
+    assert c.put(url + "/settings", json={"on_demand": False}).status_code == 200
+    assert c.post("/api/videos/prepare", json={"path": "clip.mp4", "mode": "remux"}).status_code == 409
+    src = web["root"] / "clip.mp4"
+    output = tc.CACHE_DIR / (tc._cache_key(src, "remux") + ".mp4")
+    output.write_bytes(b"copy")
+    assert c.post("/api/videos/prepare", json={"path": "clip.mp4", "mode": "remux"}).json()["status"] == "done"
+    assert not tc._jobs
+    assert service.file.exists()
+
+
+def test_conversion_cache_preview_protects_media_and_running_jobs(web, conversions):
+    c, service, tc = conversions
+    _login(c)
+    url = "/api/admin/transcode/cache"
+    tc.CACHE_DIR.mkdir()
+    original = web["root"] / "clip.mp4"
+    complete = tc.CACHE_DIR / (tc._cache_key(original, "remux") + ".mp4")
+    complete.write_bytes(b"ok")
+    foreign = tc.CACHE_DIR / "other.mp4"
+    foreign.write_bytes(b"other")
+    link = tc.CACHE_DIR / ("1" * 40 + ".mp4")
+    link.symlink_to(original)
+    assert c.post(url, json={"kind": "stale"}).json()["count"] == 0
+    original.write_bytes(b"replaced")
+    preview = c.post(url, json={"kind": "stale"}).json()
+    assert preview["count"] == 1
+    complete.write_bytes(b"new cache")
+    assert c.post(url, json={"kind": "stale", "revision": preview["revision"]}).status_code == 409
+    tc._jobs[complete.stem] = tc.Job(complete.stem, "remux", complete)
+    assert not c.post(url, json={"kind": "all"}).json()["count"]
+    tc._jobs.clear()
+    preview = c.post(url, json={"kind": "stale"}).json()
+    result = c.post(url, json={"kind": "stale", "revision": preview["revision"]}).json()
+    assert result["removed"] == 1 and not complete.exists()
+    assert original.read_bytes() == b"replaced" and link.is_symlink() and foreign.exists()

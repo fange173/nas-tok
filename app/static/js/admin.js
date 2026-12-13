@@ -1,4 +1,5 @@
 /* admin.js — 后台管理(用户/库/分享/日志/标记)(由 split_frontend.py 机械切割,勿手改顺序) */
+import { loadTranscode, scanLibrary } from './transcode.js';
 import { canAssignLibraries, canManageUser, isSysadmin, roleLabel } from './auth.js';
 import { markFeedStale, pauseAll, resetAndLoad } from './feed.js';
 import { syncFeedShareState } from './share-page.js';
@@ -33,6 +34,7 @@ import { $, $$, api, copyText, escapeHtml, fmtBytes, fmtUtc, scanModeLabel, show
       logs: () => loadLogs(),
       users: () => loadUsers(),
       libs: () => loadLibs(),
+      transcode: () => loadTranscode(showAdminToast),
       shares: () => loadShares(),
       tags: () => loadAdminTags(),
       trash: () => loadTrash(),
@@ -171,6 +173,7 @@ import { $, $$, api, copyText, escapeHtml, fmtBytes, fmtUtc, scanModeLabel, show
       pauseAll();
       showPage("page-admin");
       // 备份与重置面板仅系统管理员可见
+      $("#admin-transcode-tab")?.classList.toggle("hidden", !isSysadmin());
       $("#admin-backup-tab")?.classList.toggle("hidden", !isSysadmin());
       const target = panel || "overview";
       $$(".admin-tabs button").forEach((b) => b.classList.toggle("active", b.dataset.panel === target));
@@ -564,6 +567,18 @@ import { $, $$, api, copyText, escapeHtml, fmtBytes, fmtUtc, scanModeLabel, show
             <td></td>`;
           const actions = tr.lastElementChild;
           actions.className = "cell-actions";
+
+          if (isSysadmin() && lib.enabled && lib.exists) {
+            const scan = document.createElement("button");
+            scan.type = "button";
+            scan.className = "btn btn-ghost btn-sm";
+            scan.textContent = "扫描转码";
+            scan.onclick = () => {
+              scanLibrary(lib.id);
+              $("#admin-transcode-tab").click();
+            };
+            actions.appendChild(scan);
+          }
 
           const toggleBtn = document.createElement("button");
           toggleBtn.type = "button";

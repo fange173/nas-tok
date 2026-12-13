@@ -47,6 +47,8 @@ import { api } from './util.js';
       // Safari 只认 hvc1 标记的 HEVC;转封装时会统一改成 hvc1
       const tagOk = v.codec !== "hevc" || v.tag === "hvc1";
       if (container && videoOk && tagOk && audioOk(info.probe.audio, container)) return "direct";
+      if (videoOk && info.remux?.status === "done") return "remux";
+      if (info.transcode?.status === "done") return "transcode";
       return videoOk ? "remux" : "transcode";
     }
 

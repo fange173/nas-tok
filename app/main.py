@@ -27,6 +27,8 @@ from sqlalchemy.orm import Session
 from app.admin import router as admin_router
 from app.share import router as share_router
 from app.media_ops import router as media_ops_router
+from app.transcode_admin import router as transcode_router
+from app.transcode_worker import Worker
 from app.recycle import media_lock
 from app.auth import (
     COOKIE_NAME,
@@ -253,10 +255,17 @@ async def lifespan(_app: FastAPI):
     if swept:
         print(f"[NasTok] 已清理 {swept} 个过期备份临时文件")
     await _sweep_trash()
+    service = Worker()
+    try:
+        service.launch()
+        _app.state.conversion = service
+    except (OSError, ValueError, KeyError, TypeError):
+        logging.getLogger(__name__).exception("转换调度初始化失败，暂停后台转换")
     task = asyncio.create_task(_trash_loop())
     try:
         yield
     finally:
+        await asyncio.to_thread(service.shutdown)
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
 
@@ -881,6 +890,7 @@ def video_playinfo(
         return {"ffmpeg": False, "probe": None}
     return {
         "ffmpeg": True,
+        "on_demand": transcode.ON_DEMAND,
         "probe": transcode.probe(full),
         "remux": transcode.status(full, "remux"),
         "transcode": transcode.status(full, "transcode"),
@@ -898,6 +908,10 @@ def video_prepare(
         raise HTTPException(status_code=501, detail="服务器未安装 ffmpeg，无法转换格式")
     try:
         return transcode.start(full, body.mode)
+    except FileNotFoundError:
+        raise HTTPException(404, "原片已移除")
+    except transcode.DemandDisabled:
+        raise HTTPException(409, "管理员已关闭播放时自动转换")
     except transcode.QueueFull:
         raise HTTPException(status_code=429, detail="转换任务排队过多，请稍后再试")
 
@@ -1089,6 +1103,7 @@ def album_images_edit(
 app.include_router(admin_router)
 app.include_router(share_router)
 app.include_router(media_ops_router)
+app.include_router(transcode_router)
 
 
 # ---------- 前端 SPA ----------

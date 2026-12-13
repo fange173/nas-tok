@@ -7,6 +7,7 @@ const noop = () => {};
 
 function fakeEl() {
   return {
+    canPlayType: type => type.includes("avc1") ? "probably" : "",
     addEventListener: noop,
     removeEventListener: noop,
     classList: { add: noop, remove: noop, toggle: noop, contains: () => false },
@@ -95,7 +96,7 @@ for (const [m, fns] of [
 }
 
 // 已淘汰的转换文件需要重新排队，但权限失败或重复 404 不应触发无限转码。
-const { convertedUrl, invalidateMissingConversion } = await import(base + "playback.js");
+const { convertedUrl, invalidateMissingConversion, decidePlan } = await import(base + "playback.js");
 const row = { path: "sample/media.avi", mtime: 99, _plan: "transcode", _ready: true };
 const url = convertedUrl(row, row._plan);
 if (invalidateMissingConversion(row, url, 403) || invalidateMissingConversion(row, "/original", 404) ||
@@ -105,6 +106,11 @@ if (invalidateMissingConversion(row, url, 404)) throw new Error("同一播放失
 
 // 媒体库按网格路径交接，不从第一页查找，也不漏掉50/8分页交界处的条目。
 const assert = (await import("node:assert/strict")).default;
+const prepared = { ffmpeg: true, probe: { video: { codec: "h264" } }, transcode: { status: "done" } };
+assert.equal(decidePlan("sample.mp4", prepared), "direct");
+assert.equal(decidePlan("sample.mkv", prepared), "transcode");
+prepared.remux = { status: "done" };
+assert.equal(decidePlan("sample.mkv", prepared), "remux");
 assert.equal(state.muted, true);
 assert.equal(state.immersiveMobile, false);
 assert.equal(state.resumePlayback, false);

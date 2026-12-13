@@ -1,0 +1,30 @@
+#panel-transcode .tc-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
+#panel-transcode .box, #tc-settings .tc-grid, #tc-windows > div { margin-bottom: 14px; }
+#panel-transcode .box .toolbar { margin: 12px 0 0; }
+#panel-transcode p, #tc-zone { color: var(--fg-muted); font-size: var(--fs-sm); line-height: 1.6; margin: 6px 0 12px; }
+#tc-info { overflow-wrap: anywhere; }
+#tc-bar { width: 100%; display: block; height: 7px; accent-color: var(--accent); margin-top: 10px; }
+#tc-settings .tc-toggle { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+#tc-settings .switch { display: inline-block; }
+#tc-settings select, #tc-settings input[type=number], #tc-settings input[type=time] {
+  display: block; width: 100%; min-width: 0; padding: 7px 10px; margin-top: 6px;
+  min-height: 38px; background: var(--surface-1); border: 1px solid var(--line-strong); border-radius: var(--r-sm);
+}
+#tc-settings input[type=checkbox] { accent-color: var(--accent-strong); }
+#tc-libraries, .tc-week, .tc-times { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+#tc-libraries label, .tc-week label { cursor: pointer; display: flex; gap: 6px; padding: 7px 10px; border: 1px solid var(--line); border-radius: var(--r-sm); overflow-wrap: anywhere; }
+.tc-week label { position: relative; padding: 7px 0; flex: 1; justify-content: center; }
+.tc-week label:has(:checked), #tc-libraries label:has(:checked) { color: var(--accent); background: var(--accent-soft); border-color: var(--accent); }
+.tc-week input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }
+.tc-week label:focus-within { outline: 2px solid var(--accent); }
+.tc-times { margin-top: 10px; align-items: end; }
+.tc-times label { flex: 1; min-width: 105px; color: var(--fg-muted); font-size: var(--fs-sm); }
+#tc-windows > div { background: var(--surface-1); padding: 12px; border-radius: var(--r-md); }
+#tc-windows > :only-child button { display: none; }
+#tc-pages { margin-top: 12px; justify-content: center; }
+@media (max-width: 760px) {
+  #panel-transcode .tc-grid { grid-template-columns: minmax(0,1fr); }
+  #panel-transcode > .tc-grid { gap: 0; }
+  .tc-week { gap: 4px; }
+  #tc-settings input[type=time] { padding-inline: 4px; }
+}

@@ -102,7 +102,7 @@ Environment variables (see comments in `docker-compose.yml` and `.env.example`):
 | `SHARE_AUTH_MAX_FAILURES` | `10` | Wrong share-password attempts per IP before lockout |
 | `SHARE_AUTH_LOCK_SECONDS` | `300` | Share-password lockout window (seconds) |
 | `TRANSCODE_CACHE_DIR` | `/app/data/transcode` | Cache directory for converted videos |
-| `TRANSCODE_CACHE_MAX_GB` | `20` | Cache size cap (GB); least-recently-used files are evicted |
+| `TRANSCODE_CACHE_MAX_GB` | `20` | Initial cache cap in GB. Saved admin settings take precedence. |
 | `TRANSCODE_HWACCEL` | `auto` | `auto`: use Intel VAAPI when `/dev/dri` is mapped; `vaapi`: force; `none`: CPU only |
 | `TRANSCODE_VAAPI_DEVICE` | `/dev/dri/renderD128` | VAAPI render node |
 | `TRUST_PROXY_HEADERS` | `false` | Trust `X-Forwarded-For` only behind a reverse proxy |
@@ -160,6 +160,7 @@ docker-compose.yml · Dockerfile · .github/workflows/ci.yml
 | `GET` `POST` | `/api/share/{token}` `/auth` `/stream` | Public page, password unlock, stream |
 | `POST` | `/api/admin/backup` `/restore` | Sysadmin snapshot download / restore |
 | `GET` `POST` | `/api/media-trash` `/{id}/restore` `/purge` `/retention` | Staff list / restore, system administrators purge / set retention |
+| `GET` `PUT` `POST` | `/api/admin/transcode` `/settings` `/control` `/cache` | Sysadmin queue, schedule and cache controls |
 | `GET` | `/api/health` | `{ok, db, media}` — 503 if DB or media root is down |
 
 ## Tests
@@ -169,6 +170,19 @@ pip install -r requirements-dev.txt
 pytest -q
 node scripts/smoke-modules.mjs
 ```
+
+## Scheduled video conversion
+
+Open **Admin → Transcoding** as a system administrator. On-demand conversion defaults to on and background conversion defaults to off. Disabling on-demand conversion still allows direct playback and existing copies. Source files are never replaced.
+
+1. Select libraries and a compatibility profile. An empty selection covers all enabled libraries you can access. The default profile keeps compatible 8-bit H.264 video, remuxes or converts audio where possible, and encodes other video as H.264. Choose the HEVC profile if your devices support it.
+2. **Manual** scans show counts and estimated space. You can also scan a single library from its row. Enable background conversion and save, then run immediately or queue the results for a scheduled window. Immediate tasks ignore the schedule.
+3. **Automatic** scans run at the start of each window and every 30 minutes inside it. Choose weekdays and time ranges in server time (Asia/Shanghai in Compose). The default is 01:00–06:00 daily. Overnight windows belong to the start day. New-only mode first records existing files, then processes additions and changes. Recently modified files wait for a later check.
+4. The worker runs one background job at a time and lets it finish after the window closes. Playback takes over matching jobs and takes priority over unrelated background encoding. Interrupted files restart from the beginning. Failed conversions get up to three attempts and can be retried manually.
+
+The initial limits are 20 GB of cache and 2 GB of reserved disk space. Background jobs wait when space is low. On-demand conversion may evict least recently used copies. Review counts and sizes before clearing stale or all cached copies. Run a manual scan to replenish evicted copies.
+
+Use one application process and a dedicated writable private `TRANSCODE_CACHE_DIR` outside the media tree. Persist the directory, including `.nastok-tasks.json` for settings, scan history and queued work. The cache controls preserve this file. SQLite backups do not include the conversion directory.
 
 ## Playback preferences
 
