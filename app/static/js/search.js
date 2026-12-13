@@ -22,6 +22,11 @@ import { $, $$, api, escapeHtml, showPage } from './util.js';
     /** 打开媒体库;focus 为真时聚焦搜索框(手机从底部导航进入时不弹键盘) */
     export function openSearch(opts = {}) {
       const input = $("#search-input");
+      // 再次点当前媒体库时，保留尚未用于播放的关键词和输入法组合状态。
+      if (_visible && _owner === state.user?.id && _lib === (state.libraryId || null)) {
+        if (opts.focus) input.focus();
+        return;
+      }
       input.value = state.query || "";
       syncClearBtn();
       showPage("page-search");
@@ -168,7 +173,7 @@ import { $, $$, api, escapeHtml, showPage } from './util.js';
     function resultCardHtml(v) {
       const kind = itemKind(v);
       const title = v.title || (v.path || "").split("/").pop() || "未命名";
-      const iconFn = MEDIA_MODE_ICON[kind === "album" ? "images" : kind] || MEDIA_MODE_ICON.video;
+      const iconFn = MEDIA_MODE_ICON[kind === "album" || kind === "image" ? "images" : kind] || MEDIA_MODE_ICON.video;
       const parent = (v.path || "").split("/").slice(0,-1).slice(-2).join(" / ");
       let cover;
       if (kind === "image") {
@@ -183,7 +188,8 @@ import { $, $$, api, escapeHtml, showPage } from './util.js';
       } else {
         cover = iconFn();
       }
-      return `<div class="search-card" data-path="${escapeHtml(v.path)}" role="button" tabindex="0" aria-label="播放 ${escapeHtml(title)}">
+      const label = [KIND_LABEL[kind], title, parent].filter(Boolean).join("，");
+      return `<div class="search-card" data-path="${escapeHtml(v.path)}" role="button" tabindex="0" aria-label="${escapeHtml(label)}">
         <div class="search-card-cover">${cover}<span class="search-kind-badge">${KIND_LABEL[kind] || "视频"}</span></div>
         <div class="search-card-info">
           <div class="search-card-title">${escapeHtml(title)}</div>
@@ -327,6 +333,13 @@ import { $, $$, api, escapeHtml, showPage } from './util.js';
         runSearch("");
         input.focus();
       });
+      $("#search-grid").addEventListener("error", e => {
+        const img = e.target;
+        if (img.matches(".search-card-cover img")) {
+          img.insertAdjacentHTML("beforebegin", MEDIA_MODE_ICON.images());
+          img.remove();
+        }
+      }, true);
       $("#search-grid").addEventListener("click", (e) => {
         const card = e.target.closest(".search-card");
         if (card) chooseResult(card);

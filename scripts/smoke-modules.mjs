@@ -204,5 +204,24 @@ try {
   document.querySelector = query;
 }
 
+// 重复点媒体库标签不应把正在输入的检索词替换成上一次播放的检索词。
+const search = await import(base + "search.js");
+const input = fakeEl(), grid = fakeEl();
+grid.replaceChildren = noop;
+const events = new EventTarget();
+const { addEventListener, dispatchEvent } = document;
+document.addEventListener = (...args) => events.addEventListener(...args);
+document.dispatchEvent = event => events.dispatchEvent(event);
+document.querySelector = selector => selector === "#search-input" ? input : selector === "#search-grid" ? grid : query(selector);
+globalThis.fetch = async () => json({ items:[], page:1, total:0 });
+search.bindSearchPage();
+search.openSearch();
+await new Promise(resolve => setImmediate(resolve));
+input.value = "落日";
+search.openSearch();
+assert.equal(input.value, "落日");
+Object.assign(document, { addEventListener, dispatchEvent });
+document.querySelector = query;
+
 // 顶层副作用(事件绑定/bootstrap())已在 import 时执行过;至此无异常即通过
 console.log("SMOKE OK: 全部模块链接成功,顶层副作用无崩溃,关键导出齐全");
