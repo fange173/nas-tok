@@ -142,6 +142,18 @@ Object.assign(state, { dragging:true, _pointerId:4, _dragCommitted:true, dragY:-
 feed.endPointerDrag({ type:"pointercancel", pointerId:4 });
 assert.equal(state.index, 12);
 assert.equal(state.dragging, false);
+// 列表更新可能让一整页与上一页重叠，下一页仍有新媒体。
+state.index = 49;
+const pages = [];
+globalThis.fetch = async input => {
+  const page = Number(new URL(input, "http://fixture.test").searchParams.get("page"));
+  pages.push(page);
+  return json({ items: page === 7 ? rows.slice(42, 50) : rows.slice(50, 58), page, limit: 8, total: 220 });
+};
+await feed.nextVideo();
+assert.deepEqual(pages, [7, 8]);
+assert.equal(state.index, 50);
+assert.equal(state.videos[50].path, rows[50].path);
 document.querySelector = query;
 
 // 在请求返回前换列表，旧的索引不可指向另一个条目或另一个账号。

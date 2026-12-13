@@ -268,7 +268,7 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
         $("#feed-loader").classList.remove("hidden");
         $("#feed-empty").classList.add("hidden");
       } else if (!quiet) {
-        showFeedToast("正在加载更多视频…", 1200);
+        showFeedToast("正在加载更多…", 1200);
       }
 
       state.loadPromise = (async () => {
@@ -308,12 +308,15 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
             // 客户端删除过条目后服务端分页窗口整体前移，可能重复下发已加载项；
             // 按 path 去重，只追加新条目
             const known = new Set(state.videos.map((it) => it && it.path).filter(Boolean));
-            const fresh = data.items.filter((it) => !known.has(it.path));
-            const startIdx = state.videos.length;
+            const fresh = data.items.filter(it => {
+              if (known.has(it.path)) return false;
+              known.add(it.path);
+              return true;
+            });
             state.videos.push(...fresh);
             if (fresh.length) renderSlides();
             state.page = page + 1;
-            if (state.videos.length >= data.total) state.hasMore = false;
+            state.hasMore = state.videos.length < data.total && page * state.limit < data.total;
           }
 
           if (initial && state.videos.length) {
@@ -1904,33 +1907,36 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
         const total = state.total || state.videos.length;
         showFeedToast(
           total
-            ? `已经是最后一个视频了（共 ${total} 个）\n可在播放顺序里选「随机」重新开始`
-            : "没有更多视频了",
+            ? `已到最后一项（共 ${total} 个）\n可在播放顺序里选「随机」重新开始`
+            : "没有更多内容了",
           2800
         );
         return;
       }
 
-      showFeedToast("正在加载更多…", 1500);
       const gen = state.loadGen, from = state.index;
       const current = () => gen === state.loadGen && from === state.index &&
         $("#page-feed").classList.contains("active");
       try {
-        const before = state.videos.length;
-        await loadVideos(false);
-        if (!current()) return;
+        // 目录变化时分页可能整页重叠。限制一次滑动的追页次数，保留继续翻页的入口。
+        for (let attempt = 0; attempt < 3; attempt++) {
+          await loadVideos(false);
+          if (!current()) return;
+          if (state.index + 1 < state.videos.length || !state.hasMore) break;
+        }
         if (state.index < state.videos.length - 1) {
           state._swipeLock = true;
           goTo(state.index + 1, true);
           settleAndPlay();
           setTimeout(() => { state._swipeLock = false; }, 180);
-        } else if (state.videos.length === before || !state.hasMore) {
+        } else if (state.hasMore) {
+          showFeedToast("媒体库有变化，上滑继续查看", 2400);
+        } else {
           const total = state.total || state.videos.length;
-          state.hasMore = false;
           showFeedToast(
             total
-              ? `已经是最后一个视频了（共 ${total} 个）`
-              : "没有更多视频了",
+              ? `已到最后一项（共 ${total} 个）`
+              : "没有更多内容了",
             2800
           );
           updateFeedCounter();
@@ -1950,7 +1956,7 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
         return;
       }
       goTo(state.index, true);
-      showFeedToast("已经是第一个视频了", 1800);
+      showFeedToast("已到第一项", 1800);
     }
 
     // 当前画面尺寸就绪(视频元数据 / 图片加载)后重新定位操作栏;load 不冒泡,用捕获
