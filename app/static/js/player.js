@@ -7,7 +7,6 @@ import { $, $$, api, fmtTime, isMobileFeed, lsGet, lsSet } from './util.js';
     /* ---------- 音量 / 画面模式 ---------- */
     export function persistAudio() {
       lsSet("nastok_volume", String(state.volume));
-      lsSet("nastok_muted", String(state.muted));
     }
 
     export function updateMuteBtn() {
@@ -239,17 +238,49 @@ import { $, $$, api, fmtTime, isMobileFeed, lsGet, lsSet } from './util.js';
       }
       lsSet(POS_KEY, JSON.stringify(all));
     }
-    export function resumeWatchPos(video, path) {
-      if (!state.resumePlayback) return;
-      const rec = readWatchPos()[path];
-      if (!rec || !video || !video.duration) return;
-      if (rec.t > 3 && rec.t < video.duration - 5) {
-        try { video.currentTime = rec.t; } catch (_) {}
-        if (video.dataset.resumeToast !== path) {
-          video.dataset.resumeToast = path;
-          showFeedToast(`续播 ${fmtTime(rec.t)}`, 1200, true);
+    let dismissResume = null;
+    function restoreWatchPos(video) {
+      dismissResume?.();
+      if (!video) return;
+      const path = video.dataset.path;
+      const rec = state.resumePlayback ? readWatchPos()[path] : null;
+      // 相邻视频会复用播放器，没有有效记录时清掉缓存的播放位置。
+      const restart = () => { if (video.currentTime > 0) video.currentTime = 0; };
+      if (!Number.isFinite(rec?.t) || rec.t < 3) return restart();
+      const btn = $("#resume-prompt");
+      let timer;
+      const hide = () => {
+        clearTimeout(timer);
+        video.removeEventListener("loadedmetadata", show);
+        btn.hidden = true;
+        btn.classList.remove("show");
+        btn.onclick = null;
+        dismissResume = null;
+      };
+      const show = () => {
+        if (video !== getCurrentVideo() || video.dataset.path !== path) return hide();
+        if (!state.resumePlayback || !(rec.t <= video.duration - 5)) {
+          restart();
+          return hide();
         }
-      }
+        try { video.currentTime = rec.t; } catch (_) { return hide(); }
+        btn.textContent = `已续播至 ${fmtTime(rec.t)} · 从头播放`;
+        btn.hidden = false;
+        btn.classList.add("show");
+        btn.onclick = (event) => {
+          event.stopPropagation();
+          hide();
+          if (state.resumePlayback && video === getCurrentVideo() && video.dataset.path === path) {
+            restart();
+            saveWatchPos(path, 0, video.duration);
+            state._lastPosSave = 0;
+          }
+        };
+        timer = setTimeout(hide, 4000);
+      };
+      dismissResume = hide;
+      if (video.readyState >= 1) show();
+      else video.addEventListener("loadedmetadata", show, { once: true });
     }
     export function syncRateButtons() {
       const n = Number(state.playbackRate) || 1;
@@ -359,7 +390,7 @@ import { $, $$, api, fmtTime, isMobileFeed, lsGet, lsSet } from './util.js';
       positionRail();
     });
 
-    /* 设置面板开关：续播(默认关) / 沉浸播放(默认开,仅移动端生效) */
+    /* 设置面板开关：续播 / 自动隐藏控件 */
     function syncSettingsSwitches() {
       const r = $("#resume-playback-switch");
       if (r) r.checked = state.resumePlayback;
@@ -376,11 +407,12 @@ import { $, $$, api, fmtTime, isMobileFeed, lsGet, lsSet } from './util.js';
       setMediaMode(state.mediaMode, false);
     }
     $("#resume-playback-switch")?.addEventListener("change", (e) => {
+      if (!e.target.checked) dismissResume?.();
       persistSetting("resume_playback", !!e.target.checked);
     });
     $("#immersive-playback-switch")?.addEventListener("change", (e) => {
       persistSetting("immersive_mobile", !!e.target.checked);
-      if (state.immersiveMobile) showFeedToast("沉浸播放仅移动端生效", 2000);
+      if (state.immersiveMobile) showFeedToast("自动隐藏控件仅在移动端生效", 2000);
       else revealChrome();
     });
     syncSettingsSwitches();
@@ -556,6 +588,7 @@ import { $, $$, api, fmtTime, isMobileFeed, lsGet, lsSet } from './util.js';
         cancelAnimationFrame(state._progressRaf);
         state._progressRaf = 0;
       }
+      if (state.progressVideo !== video) restoreWatchPos(video);
       state.progressVideo = video;
       state.onTimeUpdate = () => {
         if (state.scrubbing) return;

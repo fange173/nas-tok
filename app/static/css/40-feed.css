@@ -547,6 +547,7 @@
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
 }
+#resume-prompt { pointer-events: auto; cursor: pointer; background: rgba(20,20,24,.82); }
 .feed-toast.show { opacity: 1; transform: translate(-50%, 0); }
 .feed-toast.compact { padding: 6px 12px; border-radius: var(--r-pill); font-size: var(--fs-sm); white-space: nowrap; }
 
@@ -752,3 +753,37 @@
   white-space: nowrap;
 }
 .video-slide > .still-retry[hidden] { display: none; }
+
+#delete-dialog {
+  margin: auto;
+  width: min(400px, 92vw);
+  max-height: 90dvh;
+  padding: 22px;
+  border: 1px solid var(--line-strong);
+  border-radius: 18px;
+  color: var(--fg);
+  background: var(--surface-1);
+  overflow-wrap: anywhere;
+}
+#delete-dialog::backdrop { background: var(--scrim); }
+#delete-path { display: block; margin: 16px 0 4px; }
+#delete-dialog p, #delete-options small {
+  color: var(--fg-muted);
+  font-size: var(--fs-sm);
+  line-height: 1.55;
+}
+#delete-options { margin: 16px 0; }
+#delete-options label:not([hidden]) {
+  display: block;
+  padding: 12px;
+  margin-top: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  cursor: pointer;
+}
+#delete-options label:has(:checked) { border-color: var(--accent); }
+#delete-options input { margin-right: 9px; accent-color: var(--accent); }
+#delete-options small { display: block; margin: 3px 0 0 23px; }
+#delete-dialog .trash-danger, #panel-trash .trash-danger { color: var(--danger); }
+#delete-dialog .trash-danger { margin-top: 12px; }

@@ -105,3 +105,31 @@ def test_failed_restore_audit_can_be_retried(media):
         with recycle.restoring(archive):
             raise RuntimeError("audit commit failed")
     assert archive.exists() and not src.exists()
+
+
+def test_permanent_rollback_and_mixed_album(media):
+    album = media / "lib" / "photos"
+    album.mkdir(parents=True)
+    for name in ["a.jpg", "b.png", "c.mp4", "d.srt"]:
+        (album / name).write_bytes(name.encode())
+    plan = recycle.selection("lib/photos")
+    with pytest.raises(RuntimeError):
+        with recycle.permanent(plan["path"], plan["kind"], plan["files"]):
+            raise RuntimeError("database failure")
+    assert (album / "a.jpg").read_bytes() == b"a.jpg"
+    assert (album / "b.png").read_bytes() == b"b.png"
+    with recycle.permanent(plan["path"], plan["kind"], plan["files"]):
+        pass
+    assert sorted(f.name for f in album.iterdir()) == ["c.mp4", "d.srt"]
+
+
+def test_invalid_retention_cannot_trigger_purge(media):
+    from app import trash_policy
+
+    root = recycle._bin()
+    root.mkdir()
+    config = root / "retention.json"
+    config.write_text('{"days":-1}')
+    with pytest.raises(HTTPException):
+        trash_policy.sweep()
+    assert config.read_text() == '{"days":-1}'

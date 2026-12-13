@@ -40,7 +40,7 @@ function fakeEl() {
   };
 }
 
-const store = new Map();
+const store = new Map([["nastok_muted", "false"]]);
 globalThis.window = globalThis;
 globalThis.self = globalThis;
 globalThis.addEventListener = noop;
@@ -105,6 +105,9 @@ if (invalidateMissingConversion(row, url, 404)) throw new Error("同一播放失
 
 // 媒体库按网格路径交接，不从第一页查找，也不漏掉50/8分页交界处的条目。
 const assert = (await import("node:assert/strict")).default;
+assert.equal(state.muted, true);
+assert.equal(state.immersiveMobile, false);
+assert.equal(state.resumePlayback, false);
 const rows = Array.from({ length: 220 }, (_, n) => ({ path: "qa/" + (n + 1) + ".png", kind: "image" }));
 const select = (count, index) => feed.openLibrarySelection({
   rows: rows.slice(0, count), path: rows[index].path, consumed: count, total: rows.length, query: "qa", mode: "images",
@@ -160,6 +163,23 @@ assert.deepEqual(pages, [7, 8]);
 assert.equal(state.index, 50);
 assert.equal(state.videos[50].path, rows[50].path);
 document.querySelector = query;
+
+// 删除中间项继续原下一条，末尾回退，删空后清除当前项。
+Object.assign(state, { videos: rows.slice(0, 4), index: 1, total: 4, hasMore: false });
+feed.removeSlideAt(1);
+assert.equal(state.videos[state.index].path, rows[2].path);
+state.index = 2;
+feed.removeSlideAt(2);
+assert.equal(state.videos[state.index].path, rows[2].path);
+feed.removeSlideAt(1);
+feed.removeSlideAt(0);
+assert.equal(state.videos.length, 0);
+assert.equal(state.currentVideo, null);
+Object.assign(state, { videos: rows.slice(0, 24), index: 5, total: 220, hasMore: true, sort: "random" });
+feed.removeSlideAt(5);
+assert.equal(state.videos[state.index].path, rows[6].path);
+assert.equal(state.page, 1);
+state.sort = "newest";
 
 // 在请求返回前换列表，旧的索引不可指向另一个条目或另一个账号。
 const origin = { path: "qa/a.png", favorited: true };
@@ -246,6 +266,68 @@ sendPointer("pointerdown", 1, 250, 2);
 assert.equal(state.scrubbing, false);
 assert.equal(video.currentTime, 10);
 assert.equal(progress["aria-valuenow"], "50");
+document.querySelector = query;
+
+// 关闭时不使用缓存位置，也不覆盖原有记录。
+const prompt = fakeEl();
+const clip = Object.assign(new EventTarget(), { duration:90, currentTime:12, readyState:1, dataset:{ path:"clip.mp4" } });
+document.querySelector = selector => selector === "#resume-prompt" ? prompt :
+  selector.startsWith("#feed-track .video-slide") ? { querySelector: () => clip } : query(selector);
+const path = clip.dataset.path;
+state.resumePlayback = true;
+player.saveWatchPos(path, 23, 90);
+state.resumePlayback = false;
+player.saveWatchPos(path, 12, 90);
+player.bindGlobalProgress(clip);
+assert.equal(clip.currentTime, 0);
+assert.equal(player.readWatchPos()[path].t, 23);
+player.bindGlobalProgress(null);
+
+// 自动续播，同一视频重新绑定不跳回旧位置，点击从头播放清除旧进度。
+state.resumePlayback = true;
+player.bindGlobalProgress(clip);
+assert.equal(clip.currentTime, 23);
+assert.equal(prompt.hidden, false);
+assert.match(prompt.textContent, /0:23.*从头播放/);
+clip.currentTime = 25;
+player.bindGlobalProgress(clip);
+assert.equal(clip.currentTime, 25);
+prompt.onclick({ stopPropagation:noop });
+assert.equal(clip.currentTime, 0);
+assert.equal(player.readWatchPos()[path], undefined);
+assert.equal(prompt.hidden, true);
+player.bindGlobalProgress(null);
+
+for (const t of [2.9, 85.1]) {
+  player.saveWatchPos(path, 23, 90);
+  player.saveWatchPos(path, t, 90);
+  assert.equal(player.readWatchPos()[path], undefined);
+}
+
+// 切走后到达的元数据不能触发旧视频续播。
+player.saveWatchPos(path, 3, 90);
+clip.readyState = 0;
+player.bindGlobalProgress(clip);
+player.bindGlobalProgress(null);
+clip.dispatchEvent(new Event("loadedmetadata"));
+assert.equal(clip.currentTime, 0);
+let expirePrompt;
+const originalTimeout = globalThis.setTimeout;
+try {
+  globalThis.setTimeout = (fn, ms) => { assert.equal(ms, 4000); expirePrompt = fn; };
+  player.bindGlobalProgress(clip);
+  clip.dispatchEvent(new Event("loadedmetadata"));
+} finally {
+  globalThis.setTimeout = originalTimeout;
+}
+assert.equal(clip.currentTime, 3);
+assert.equal(prompt.hidden, false);
+expirePrompt();
+assert.equal(prompt.hidden, true);
+assert.equal(clip.currentTime, 3);
+player.bindGlobalProgress(null);
+assert.equal(prompt.hidden, true);
+assert.equal(prompt.onclick, null);
 document.querySelector = query;
 
 // 顶层副作用(事件绑定/bootstrap())已在 import 时执行过;至此无异常即通过

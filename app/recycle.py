@@ -110,8 +110,23 @@ def manifest(archive: Path) -> dict:
 def list_archives():
     for path in _bin().glob("*.zip"):
         try:
-            info = manifest(get_archive(path.stem))
-        except (OSError, ValueError, KeyError, HTTPException, zipfile.BadZipFile):
+            archive = get_archive(path.stem)
+            before = signature(archive)
+            with zipfile.ZipFile(archive) as z:
+                info = json.loads(z.read("manifest.json"))
+                if info["id"] != path.stem or info["kind"] not in ("album", "file") or not info["files"]:
+                    continue
+                if not isinstance(info["path"], str) or not info["path"]:
+                    continue
+                if len(z.infolist()) != len(info["files"]) + 1:
+                    continue
+                if any(not isinstance(e["path"], str) or not e["path"] or
+                       z.getinfo(f"files/{i}").file_size != e["size"] for i, e in enumerate(info["files"])):
+                    continue
+            if signature(archive) != before:
+                continue
+            info["_signature"] = before
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError, HTTPException, zipfile.BadZipFile):
             continue
         yield info
 
@@ -270,6 +285,10 @@ def quarantine(rel: str, kind: str, files: dict):
         Path(tmp).unlink(missing_ok=True)
         if removed:
             media.invalidate_scan_cache()
+    remove_empty_dirs(rel, kind, files)
+
+
+def remove_empty_dirs(rel, kind, files):
     if kind == "album":
         album = _source(rel)
         directories = {d for name in files for d in (media.MEDIA_ROOT / name).parents
@@ -280,3 +299,44 @@ def quarantine(rel: str, kind: str, files: dict):
             except OSError as exc:
                 if exc.errno not in (errno.ENOTEMPTY, errno.EEXIST, errno.ENOENT):
                     break
+
+
+@contextmanager
+def permanent(rel, kind, files):
+    """先在原目录暂存，数据库提交失败时撤回；不复制媒体内容。"""
+    staged = []
+    result = {"ok": True, "deleted": rel, "kind": kind, "files": len(files), "pending": []}
+    try:
+        for name, sig in files.items():
+            src = _source(name)
+            if signature(src) != sig:
+                raise HTTPException(409, "文件已变更，请重新预览")
+            tmp = src.with_name(f".nastok-{uuid.uuid4().hex}.pending")
+            src.rename(tmp)
+            staged.append((src, tmp, sig))
+            if tmp.is_symlink() or signature(tmp) != sig:
+                raise HTTPException(409, "文件已变更，删除已取消")
+        yield result
+    except Exception:
+        conflicts = []
+        for src, tmp, sig in reversed(staged):
+            try:
+                if os.path.lexists(src) or tmp.is_symlink() or signature(tmp) != sig:
+                    raise FileExistsError
+                tmp.rename(src)
+            except OSError:
+                conflicts.append(tmp.relative_to(media.MEDIA_ROOT).as_posix())
+        if conflicts:
+            raise HTTPException(409, "撤回时原位置冲突，请核对暂存文件：" + "、".join(conflicts))
+        raise
+    else:
+        for src, tmp, sig in staged:
+            try:
+                if tmp.is_symlink() or signature(tmp) != sig:
+                    raise OSError
+                tmp.unlink()
+            except OSError:
+                result["pending"].append(tmp.relative_to(media.MEDIA_ROOT).as_posix())
+        remove_empty_dirs(rel, kind, files)
+    finally:
+        media.invalidate_scan_cache()

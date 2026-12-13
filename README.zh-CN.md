@@ -19,7 +19,7 @@ NasTok 把 NAS 上散落的视频和图片目录变成类似短视频 App 的浏
 - **公开分享** —— 视频 / 图片 / 合集生成 `/s/{token}`；可设过期、访问密码、打开次数上限；停用后再分享会 **换新 token**。**仅管理员**（admin / sysadmin）可创建，且仍校验库 ACL。媒体加载失败时可就地重试，合集可单独重试一张图，无需重新打开链接。
 - **按库授权** —— 媒体根下一级子目录自动成为存储库；新建用户默认无库。内置 `admin` 始终拥有全部库。
 - **多角色后台** —— 用户 / 存储库 / 审计日志 / 分享记录；SQLite 在线备份 **与恢复**（仅系统管理员）。
-- **播放增强** —— 本地续看进度、倍速、同目录 `.vtt`/`.srt` 字幕、Media Session。
+- **播放增强** —— 可选本地续播、倍速、同目录 `.vtt`/`.srt` 字幕、Media Session。
 - **PWA** —— manifest + Service Worker（壳资源 stale-while-revalidate，`/api/**` 与媒体流不缓存）。iOS/Android 主屏 PNG 图标。
 - **安全基线** —— CSP `script-src 'self'`、HttpOnly JWT Cookie、登录失败限流、可选 `Secure` Cookie、接口文档默认关闭。
 - **轻量迁移** —— `PRAGMA user_version`（当前 **v3**），幂等可重放。
@@ -159,6 +159,7 @@ docker-compose.yml · Dockerfile · .github/workflows/ci.yml
 | `POST` `DELETE` | `/api/shares` | 创建 / 取消分享 |
 | `GET` `POST` | `/api/share/{token}` `/auth` `/stream` | 公开页、密码解锁、拉流 |
 | `POST` | `/api/admin/backup` `/restore` | 系统管理员快照下载 / 恢复 |
+| `GET` `POST` | `/api/media-trash` `/{id}/restore` `/purge` `/retention` | 管理员查看和恢复，系统管理员可清理和设置期限 |
 | `GET` | `/api/health` | `{ok, db, media}`，库或媒体根异常时 503 |
 
 ## 测试
@@ -169,15 +170,21 @@ pytest -q
 node scripts/smoke-modules.mjs
 ```
 
+## 播放偏好
+
+播放页每次打开默认静音，手动开声后切换视频保持音量。「我的」中可开启自动隐藏控件和续播，默认都关闭。关闭续播不读写本机历史进度，开启后自动续播，可在4秒内点击「从头播放」。
+
 ## 媒体回收站
 
-管理员在播放页选择「更多 → 预览移入回收站」，先核对文件数、容量以及将停用的公开分享，再决定是否继续。后台「媒体回收站」可以恢复原片；重名时拒绝覆盖，不恢复旧分享、收藏或标记。
+管理员选择「更多 → 删除」，先核对文件、容量和受影响的公开分享。每次默认移入回收站。仅系统管理员可改选「彻底删除」并再次确认，跳过ZIP归档，无法撤销。两种方式都要求存储库权限，都会移除相关喜欢、标记并停用相关分享。删除后继续播放下一条，末尾回到上一条。删除合集只处理图片（含子目录），保留视频、字幕和其他文件。
 
-混合目录只回收照片（包括子目录照片），保留视频、字幕和其他文件。恢复中断后可重试：内容完全相同的已有文件会被跳过，不同内容不会被覆盖。
+在「管理后台 → 媒体回收站」查看授权范围内的文件数量、归档大小和剩余天数。恢复到原位置时跳过内容相同的文件，遇到不同内容拒绝覆盖。恢复不会重建喜欢、标记或分享。系统管理员还可以彻底删除单项、清空可见项或调整全站期限。
 
-回收区默认是数据库旁的 `media-trash/`（Compose：`./data/media-trash/`），必须在媒体库之外，可用 `MEDIA_TRASH_DIR` 指定其他私有目录。归档在原片移除之前完成，需预留空间；没有自动清空。SQLite 备份**不包含**原片或回收区。不要公开此目录。
+**默认30天后自动彻底删除**。服务启动时和之后每24小时检查一次。升级前已有的归档从新版首次启动起算。可选7、15、30、90天或永不清理。调整期限会影响已有归档，确认前显示影响范围和下次检查将清除的已到期文件。剩余3天及以内标红。
 
-旧客户端调用删除接口须先 `GET /api/videos/delete-preview?path=...`，再携返回的 `revision` 和 `path` 请求 `DELETE /api/videos/delete`。未预览返回 `428`，文件或分享发生变化返回 `409`，均不会执行删除。
+回收区默认是数据库旁的 `media-trash/`（Compose下为 `./data/media-trash/`），必须在媒体库之外，可用 `MEDIA_TRASH_DIR` 指定其他私有目录。保留整个目录，包括期限配置 `retention.json`。归档在原片移除之前完成，需预留空间。SQLite备份**不包含**原片或回收区。不要公开此目录。
+
+API先调用 `GET /api/videos/delete-preview?path=...`，再携带 `revision` 和 `path` 调用 `DELETE /api/videos/delete`。直接删除须使用预览中的 `permanent_revision` 作为 `revision`，并将 `permanent` 和 `confirm` 均设为true。未预览返回428，文件、分享或期限变化返回409。若响应中 `pending` 非空，请核对未清除的暂存文件。
 
 ## 备份
 

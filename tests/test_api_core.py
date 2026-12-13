@@ -484,3 +484,133 @@ def test_mixed_album_preserves_video_sidecars_shares_and_tags(web, tmp_path, mon
     assert {n: (album / n).read_bytes() for n in originals} == originals
     with web["session"]() as db:
         assert {s.video_path for s in db.query(ShareLink).filter_by(is_active=True)} == {video}
+
+
+@pytest.fixture()
+def trash_web(web, tmp_path, monkeypatch):
+    from app import trash_policy
+
+    monkeypatch.setenv("MEDIA_TRASH_DIR", str(tmp_path / "private-bin"))
+    monkeypatch.setattr(trash_policy, "SessionLocal", web["session"])
+    _login(web["client"])
+    return web
+
+
+def _recycle_clip(c, path="clip.mp4"):
+    preview = c.get("/api/videos/delete-preview", params={"path": path}).json()
+    response = c.request("DELETE", "/api/videos/delete", json={"path": path, "revision": preview["revision"]})
+    assert response.status_code == 200, response.text
+    return response.json()["trash_id"]
+
+
+def test_permanent_requires_separate_confirmation_and_revision(trash_web):
+    c = trash_web["client"]
+    source = trash_web["root"] / "clip.mp4"
+    assert c.post("/api/favorites", json={"path": source.name}).status_code == 200
+    p = c.get("/api/videos/delete-preview", params={"path": source.name}).json()
+    body = dict(path=source.name, permanent=True, revision=p["revision"])
+    url = "/api/videos/delete"
+    assert c.request("DELETE", url, json=body).status_code == 428
+    body["confirm"] = True
+    assert c.request("DELETE", url, json=body).status_code == 409
+    body["revision"] = p["permanent_revision"]
+    source.write_bytes(b"changed")
+    assert c.request("DELETE", url, json=body).status_code == 409
+    body["revision"] = c.get(url + "-preview", params={"path": source.name}).json()["permanent_revision"]
+    assert c.request("DELETE", url, json=body).json()["pending"] == []
+    assert not source.exists() and not list(source.parent.glob("*.pending"))
+    assert not c.get("/api/media-trash").json()["items"]
+    with trash_web["session"]() as db:
+        assert not db.query(trash_web["database"].Favorite).count()
+        assert db.query(trash_web["database"].AuditLog).filter_by(action="delete").count() == 1
+
+
+def test_staff_cannot_purge_or_change_policy(trash_web):
+    from app.database import User, UserLibrary
+    from app.video_handler import invalidate_media_access_cache
+
+    with trash_web["session"]() as db:
+        staff = User(username="gltest_staff", role="admin", password_hash=User.hash_password("admin123"),
+                     is_active=True, must_change_password=False)
+        db.add(staff)
+        db.flush()
+        db.add(UserLibrary(user_id=staff.id, library_id=db.query(UserLibrary).first().library_id))
+        db.commit()
+    invalidate_media_access_cache()
+    c = trash_web["client"]
+    _login(c, "gltest_staff")
+    p = c.get("/api/videos/delete-preview", params={"path": "clip.mp4"}).json()
+    assert "permanent_revision" not in p
+    assert c.request("DELETE", "/api/videos/delete", json=dict(path="clip.mp4", revision=p["revision"],
+                                                               permanent=True, confirm=True)).status_code == 403
+    item = _recycle_clip(c)
+    listing = c.get("/api/media-trash").json()
+    assert c.post("/api/media-trash/purge", json=dict(item_id=item, revision=listing["revision"],
+                                                       confirm=True)).status_code == 403
+    assert c.post("/api/media-trash/retention", json={"days": 7}).status_code == 403
+    assert c.post(f"/api/media-trash/{item}/restore").status_code == 200
+
+
+def test_purge_rejects_changed_list_and_preserves_new_items(trash_web):
+    c = trash_web["client"]
+    first = _recycle_clip(c)
+    url = "/api/media-trash"
+    body = dict(item_id="all", revision=c.get(url).json()["revision"], confirm=True)
+    (trash_web["root"] / "two.jpg").write_bytes(b"photo")
+    second = _recycle_clip(c, "two.jpg")
+    assert c.post(url + "/purge", json=body).status_code == 409
+    listing = c.get(url).json()
+    assert len(listing["items"]) == 2
+    body.update(revision=listing["revision"], item_id=first)
+    assert c.post(url + "/purge", json=body).json()["removed"] == 1
+    listing = c.get(url).json()
+    assert [i["id"] for i in listing["items"]] == [second]
+    body.update(revision=listing["revision"], item_id="all")
+    assert c.post(url + "/purge", json=body).json()["removed"] == 1
+    assert not c.get(url).json()["items"]
+
+
+def test_retention_upgrade_grace_preview_never_and_expiry(trash_web, monkeypatch):
+    from datetime import timedelta
+    from app import trash_policy as policy, recycle
+
+    c = trash_web["client"]
+    source = trash_web["root"] / "clip.mp4"
+    with recycle.quarantine(source.name, "file", {source.name: recycle.signature(source)}):
+        pass
+    start = policy.now() + timedelta(days=90)
+    monkeypatch.setattr(policy, "now", lambda: start)
+    policy.sweep()
+    listing = c.get("/api/media-trash").json()
+    assert listing["days"] == listing["items"][0]["remaining"] == 30
+    monkeypatch.setattr(policy, "now", lambda: start + timedelta(days=28))
+    assert c.get("/api/media-trash").json()["items"][0]["remaining"] == 2
+    url = "/api/media-trash/retention"
+    assert c.post(url, json={"days": 1}).status_code == 422
+    preview = c.post(url, json={"days": 7}).json()
+    assert preview["expired"] == preview["count"] == 1 and preview["expired_bytes"] > 0
+    assert c.post(url, json={"days": 0, "revision": preview["revision"]}).status_code == 409
+    for days in (0, 30):
+        rev = c.post(url, json={"days": days}).json()["revision"]
+        assert c.post(url, json={"days": days, "revision": rev}).json()["days"] == days
+        monkeypatch.setattr(policy, "now", lambda: start + timedelta(days=30))
+        policy.sweep()
+        assert len(c.get("/api/media-trash").json()["items"]) == (1 if days == 0 else 0)
+    with trash_web["session"]() as db:
+        assert db.query(trash_web["database"].AuditLog).filter_by(username="system", action="delete").count() == 1
+
+
+def test_archive_survives_audit_commit_failure(trash_web, monkeypatch):
+    from app import trash_policy, recycle
+
+    item = _recycle_clip(trash_web["client"])
+    rows = trash_policy.inventory(trash_policy.policy())
+    with trash_web["session"]() as db:
+        def fail():
+            raise RuntimeError("audit unavailable")
+
+        monkeypatch.setattr(db, "commit", fail)
+        with pytest.raises(RuntimeError):
+            trash_policy.purge(db, rows)
+    assert recycle.get_archive(item).is_file()
+    assert not list(recycle._bin().glob("*.purging"))

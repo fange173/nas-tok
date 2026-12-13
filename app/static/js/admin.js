@@ -43,12 +43,54 @@ import { $, $$, api, copyText, escapeHtml, fmtBytes, fmtUtc, scanModeLabel, show
       const seq = ++trashRequest;
       const body = $("#trash-list");
       const status = $("#trash-status");
+      const clear = $("#trash-clear");
+      const days = $("#trash-days");
+      clear.classList.add("hidden");
+      $("#trash-settings").classList.add("hidden");
       status.textContent = "正在读取回收站…";
       body.replaceChildren();
       try {
-        const { items } = await api("/api/media-trash");
+        const { items, revision, days: retention } = await api("/api/media-trash");
         if (seq !== trashRequest) return;
-        status.textContent = items.length ? "" : "回收站为空";
+        const summary = `${items.reduce((n, r) => n + r.count, 0)}个文件，${fmtBytes(items.reduce((n, r) => n + r.bytes, 0))}`;
+        const period = retention ? `保留${retention}天` : "永不清理";
+        status.textContent = `${items.length ? summary : "回收站为空"} · ${period}`;
+        const purge = async (item) => {
+          const target = item ? `「${item.path}」的${item.count}个文件（${fmtBytes(item.bytes)}）` : `当前可见的全部回收项（${summary}）`;
+          if (!confirm(`彻底删除${target}？此操作无法撤销。`)) return;
+          if (!item && !confirm("再次确认清空回收站？删除后无法恢复原片。")) return;
+          try {
+            const result = await api("/api/media-trash/purge", { method: "POST",
+              body: JSON.stringify({ item_id: item?.id || "all", revision, confirm: true }) });
+            showAdminToast(`已清除${result.removed}项` + (result.failed ? `，${result.failed}项失败` : ""));
+          } catch (ex) { showAdminToast(ex.message || "清理失败"); }
+          await loadTrash();
+        };
+        if (isSysadmin()) {
+          clear.classList.toggle("hidden", !items.length);
+          clear.onclick = () => purge(null);
+          $("#trash-settings").classList.remove("hidden");
+          days.value = String(retention);
+          days.disabled = false;
+          days.onchange = async () => {
+            const value = Number(days.value);
+            days.disabled = true;
+            const update = revision => api("/api/media-trash/retention", {
+              method: "POST", body: JSON.stringify({ days: value, revision }),
+            });
+            try {
+              const preview = await update();
+              const label = value ? `保留${value}天` : "永不清理";
+              const message = `全站改为${label}？涉及${preview.count}个文件（${fmtBytes(preview.bytes)}）。
+其中${preview.expired}个文件（${fmtBytes(preview.expired_bytes)}）已达到新期限，下次检查时将永久删除。`;
+              if (seq === trashRequest && confirm(message)) {
+                await update(preview.revision);
+                showAdminToast("已更新回收站保留期限");
+              }
+            } catch (ex) { showAdminToast(ex.message || "修改失败"); }
+            await loadTrash();
+          };
+        }
         for (const item of items) {
           const row = document.createElement("tr");
           for (const value of [item.path, item.count, fmtBytes(item.bytes), fmtUtc(item.deleted_at)]) {
@@ -56,7 +98,12 @@ import { $, $$, api, copyText, escapeHtml, fmtBytes, fmtUtc, scanModeLabel, show
             cell.textContent = String(value);
             row.appendChild(cell);
           }
+          const remaining = document.createElement("td");
+          remaining.textContent = item.remaining == null ? "永久保留" : item.remaining ? `${item.remaining}天` : "等待清理";
+          if (item.remaining != null && item.remaining <= 3) remaining.className = "trash-danger";
+          row.appendChild(remaining);
           const cell = document.createElement("td");
+          cell.className = "cell-actions";
           const btn = document.createElement("button");
           btn.type = "button";
           btn.className = "btn btn-ghost btn-sm";
@@ -76,6 +123,14 @@ import { $, $$, api, copyText, escapeHtml, fmtBytes, fmtUtc, scanModeLabel, show
             }
           });
           cell.appendChild(btn);
+          if (isSysadmin()) {
+            const remove = document.createElement("button");
+            remove.type = "button";
+            remove.className = "btn btn-danger-ghost btn-sm";
+            remove.textContent = "彻底删除";
+            remove.onclick = () => purge(item);
+            cell.appendChild(remove);
+          }
           row.appendChild(cell);
           body.appendChild(row);
         }

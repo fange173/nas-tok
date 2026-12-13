@@ -2,7 +2,7 @@
 import { openAdmin } from './admin.js';
 import { isStaff, isSysadmin } from './auth.js';
 import { ERROR_ICON, ICON, PLAY_ICON } from './icons.js';
-import { bindGlobalProgress, bindMediaSession, bumpChrome, setAmbientSource, ensureAlbumImages, loadStill, exitImmersive, fillAlbumTrack, getCurrentVideo, resumeWatchPos, revealChrome, saveWatchPos, setAlbumIndex, setMediaMode, setPlaybackRate, setPlayMode, setProgressUI, setDockTitle, syncMediaLabel, updateAlbumProgress, updateDockForKind } from './player.js';
+import { bindGlobalProgress, bindMediaSession, bumpChrome, setAmbientSource, ensureAlbumImages, loadStill, exitImmersive, fillAlbumTrack, getCurrentVideo, revealChrome, saveWatchPos, setAlbumIndex, setMediaMode, setPlaybackRate, setPlayMode, setProgressUI, setDockTitle, syncMediaLabel, updateAlbumProgress, updateDockForKind } from './player.js';
 import { convertedUrl, conversionStatus, ensurePlan, invalidateMissingConversion, nativeContainer, startConversion } from './playback.js';
 import { shareVideo, unshareVideo } from './share-page.js';
 import { MEDIA_MODES, NEXT_PAGE_PREFETCH_THRESHOLD, VIDEO_KEEP_BEHIND, VIDEO_METADATA_AHEAD, albumImageCount, currentItem, itemKind, state } from './state.js';
@@ -657,11 +657,15 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
       invalidatePendingLoad();
       state.videos.splice(idx, 1);
       state.total = Math.max(0, (state.total || 0) - 1);
-      // 服务端按 page*limit 偏移分页：已加载列表变短后必须重算下一页，
-      // 否则窗口起点落后 1 位，会有一条视频永远漏掉
-      state.page = Math.floor(state.videos.length / state.limit) + 1;
+      // 删除后按列表新长度重算下一页，防止偏移跳过条目。
+      // 随机列表在媒体总数改变后会重新洗牌，从第一页补齐未加载的路径。
+      state.page = state.sort === "random" ? 1 : Math.floor(state.videos.length / state.limit) + 1;
+      clearTimeout(_settleTimer);
+      state._settling = false;
+      pauseAll();
       clearFeedTrack();
       if (!state.videos.length) {
+        state.index = 0;
         renderFeedEmpty();
         bindGlobalProgress(null);
         return;
@@ -746,7 +750,81 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
     setRailIcon($("#rail-share-btn"), ICON.share());
     setRailIcon($("#dock-more-btn"), ICON.more());
 
-    /* ---------- 「更多」菜单:信息 / 下载 / 播放顺序 ---------- */
+    /* ---------- 「更多」菜单 ---------- */
+
+    function chooseRemoval(p) {
+      const dialog = $("#delete-dialog");
+      const form = dialog.querySelector("form");
+      const options = $("#delete-options");
+      const warning = $("#delete-warning");
+      form.reset();
+      dialog.returnValue = "";
+      options.hidden = false;
+      $("#delete-heading").textContent = "删除媒体";
+      $("#delete-path").textContent = p.path;
+      $("#delete-scope").textContent = p.kind === "album"
+        ? `含子目录共${p.selected}张图片（${fmtBytes(p.bytes)}），保留${p.videos}个视频和${p.other}个其他文件。`
+        : `${p.videos ? "视频" : "图片"} · ${fmtBytes(p.bytes)}`;
+      $("#delete-direct").hidden = !p.permanent_revision;
+      $("#delete-retention").textContent = p.days ? `可在后台恢复，${p.days}天后自动彻底删除` : "可在后台恢复，不自动清理";
+      warning.textContent = `同时移除相关喜欢、标记，停用${p.shares}个公开分享。恢复原片不会恢复这些记录。`;
+      warning.classList.remove("trash-danger");
+      $("#delete-submit").textContent = "确认删除";
+      $("#delete-cancel").onclick = () => dialog.close();
+      form.onsubmit = (event) => {
+        event.preventDefault();
+        if (form.elements.method.value !== "permanent") return dialog.close("recycle");
+        if (options.hidden) return dialog.close("permanent");
+        options.hidden = true;
+        $("#delete-heading").textContent = "确认彻底删除？";
+        warning.textContent = "原文件将被永久删除，无法从回收站恢复。";
+        warning.classList.add("trash-danger");
+        $("#delete-submit").textContent = "彻底删除";
+        $("#delete-cancel").focus();
+      };
+      return new Promise(resolve => {
+        dialog.onclose = () => resolve(dialog.returnValue);
+        dialog.showModal();
+      });
+    }
+
+    let deleting = false;
+    async function deleteMedia(v) {
+      if (deleting) return;
+      deleting = true;
+      const video = getCurrentVideo();
+      const playing = video && !video.paused;
+      video?.pause();
+      try {
+        const p = await api("/api/videos/delete-preview?path=" + encodeURIComponent(v.path));
+        if (currentItem() !== v || !$("#page-feed").classList.contains("active")) return;
+        const method = await chooseRemoval(p);
+        if (!method || currentItem() !== v) return;
+        const permanent = method === "permanent";
+        // 先接上分页边界的下一条，避免删除后服务端偏移变化跳过它。
+        while (state.hasMore && currentItem() === v && state.index === state.videos.length - 1) {
+          const page = state.page;
+          await loadVideos(false, false, true);
+          if (state.page <= page) break;
+        }
+        if (currentItem() !== v) return;
+        const result = await api("/api/videos/delete", { method: "DELETE", body: JSON.stringify({
+          path: p.path, revision: permanent ? p.permanent_revision : p.revision, permanent, confirm: permanent,
+        }) });
+        document.dispatchEvent(new Event("nastok:catalog"));
+        const idx = state.videos.indexOf(v);
+        if (idx >= 0) removeSlideAt(idx);
+        if (result.pending?.length) alert("部分暂存文件未能清除，请在存储端核对：" + result.pending.join("、"));
+        else showFeedToast(permanent ? "已彻底删除" : "已移至媒体回收站", 2400);
+      } catch (ex) {
+        showFeedToast(ex.message || "删除失败，请刷新后核对", 4000);
+      } finally {
+        deleting = false;
+        if (playing && video === getCurrentVideo() && $("#page-feed").classList.contains("active")) {
+          video.play().catch(() => {});
+        }
+      }
+    }
 
     function closeDockMenu() {
       $("#dock-more-menu")?.classList.add("hidden");
@@ -758,11 +836,11 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
       const v = currentItem();
       if (!menu || !v) return;
       menu.innerHTML = "";
-      const add = (icon, label, onClick, extra = "") => {
+      const add = (icon, label, onClick) => {
         const el = document.createElement("button");
         el.type = "button";
         el.className = "side-more-item";
-        el.innerHTML = `${icon}<span>${label}</span>${extra}`;
+        el.innerHTML = `${icon}<span>${label}</span>`;
         el.addEventListener("click", (ev) => {
           ev.stopPropagation();
           closeDockMenu();
@@ -782,23 +860,8 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
         });
       }
       if (isStaff()) {
-        add(ICON.archive(), "预览移入回收站", async () => {
-          try {
-            const p = await api("/api/videos/delete-preview?path=" + encodeURIComponent(v.path));
-            const counts = "照片 " + p.images + "、视频 " + p.videos + "、其他 " + p.other + "。";
-            const keep = p.kind === "album" ? "只回收选中的图片；视频和其他文件不动。" : "";
-            if (!confirm("移入回收站：" + p.path + "\n" + counts + "\n" + keep + "共" + p.selected + "个文件（" + fmtBytes(p.bytes) + "），停用" + p.shares + "个公开分享。可在管理后台恢复原片。")) return;
-            await api("/api/videos/delete", { method: "DELETE", body: JSON.stringify({ path: p.path, revision: p.revision }) });
-            document.dispatchEvent(new Event("nastok:catalog"));
-            showFeedToast("已移至媒体回收站", 2600);
-            try { await resetAndLoad(true); }
-            catch (_) { showFeedToast("已移至回收站，列表刷新失败，请重新刷新", 4000); }
-          } catch (ex) {
-            showFeedToast(ex.message || "未能移入回收站", 4000);
-          }
-        });
+        add(ICON.archive(), "删除", () => deleteMedia(v));
       }
-      add(ICON.listOrder(), "播放顺序", () => $("#dock-sort-btn")?.click(), `<small>${PLAY_MODE_LABEL[state.playMode] || "顺序"}</small>`);
       menu.classList.remove("hidden");
       $("#dock-more-btn").setAttribute("aria-expanded", "true");
     }
@@ -978,14 +1041,6 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
       $("#info-modal-rows").innerHTML = rows
         .map(([k, val]) => `<div class="info-row"><span>${k}</span><b>${escapeHtml(String(val))}</b></div>`)
         .join("");
-      const dl = $("#info-modal-download");
-      if (kind === "album") {
-        dl.classList.add("hidden");
-      } else {
-        dl.classList.remove("hidden");
-        dl.href = downloadUrl(v);
-        dl.setAttribute("download", (v.path || "").split("/").pop() || "");
-      }
       fillShareDetail(v);
       $("#info-modal").classList.add("open");
     }
@@ -1303,7 +1358,12 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
           updatePauseIndicator(slide, video);
           const playingItem = state.videos[Number(slide.dataset.index)];
           if (playingItem) playingItem._evictionRetried = false;
-          if (video === state.currentVideo) { syncVideoWindow(); syncDesktopPlayerControls(); }
+          if (video === state.currentVideo) {
+            syncVideoWindow();
+            syncDesktopPlayerControls();
+            // 等待缓冲后才开始播放时，补上移动端控件隐藏计时。
+            if (state.immersiveMobile && !state._chromeTimer && !$("#page-feed").classList.contains("chrome-dimmed")) bumpChrome();
+          }
         });
         video.addEventListener("progress", () => {
           if (!eventGenOk()) return;
@@ -1582,6 +1642,7 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
 
     export function goTo(idx, animate) {
       if (idx < 0 || idx >= state.videos.length) return;
+      if (state.index !== idx) bindGlobalProgress(null);
       state.index = idx;
       closeDockMenu();
       const track = $("#feed-track");
@@ -1800,6 +1861,7 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
       }
       // 出错或空挂载时强制重挂，避免「有播放键但点了没反应」
       mountVideoSrc(video, url, { force: isVideoDead(video) });
+      bindGlobalProgress(video);
       video.muted = state.muted;
       video.volume = state.volume;
 
@@ -1874,12 +1936,8 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
         track.src = `/api/videos/subtitles/${rel}`;
         video.appendChild(track);
       };
-      const onMeta = () => {
-        resumeWatchPos(video, info.path);
-        attachSubs();
-      };
-      if (video.readyState >= 1) onMeta();
-      else video.addEventListener("loadedmetadata", onMeta, { once: true });
+      if (video.readyState >= 1) attachSubs();
+      else video.addEventListener("loadedmetadata", attachSubs, { once: true });
       if (!video.dataset.posBound) {
         video.dataset.posBound = "1";
         video.addEventListener("pause", () => {
@@ -1887,7 +1945,6 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
           saveWatchPos(p, video.currentTime, video.duration);
         });
       }
-      bindGlobalProgress(video);
       setAmbientSource(video);
       bindMediaSession(info, video);
       updatePauseIndicator(slide, video);
@@ -1993,7 +2050,7 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
       (e) => {
         e.preventDefault();
         if ($("#help-overlay") && !$("#help-overlay").classList.contains("hidden")) return;
-        if (document.querySelector(".modal-backdrop.open")) return;
+        if (document.querySelector(".modal-backdrop.open, #delete-dialog[open]")) return;
         if (state._wheelLock) return;
         state._wheelLock = true;
         if (e.deltaY > 30) nextVideo();
@@ -2219,7 +2276,7 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
       if (!$("#page-feed").classList.contains("active")) return;
       const tag = (e.target && e.target.tagName) || "";
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target.isContentEditable) return;
-      if (document.querySelector(".modal-backdrop.open")) return;
+      if (document.querySelector(".modal-backdrop.open, #delete-dialog[open]")) return;
 
       if (e.key === "?" || (e.key === "/" && e.shiftKey)) {
         e.preventDefault();

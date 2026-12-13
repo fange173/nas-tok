@@ -187,6 +187,7 @@
           </div>
           <div class="speed-toast" id="speed-toast">2x</div>
           <div class="seek-toast" id="seek-toast"></div>
+          <button type="button" id="resume-prompt" class="feed-toast compact" hidden></button>
           <div class="feed-toast" id="feed-toast" role="status" aria-live="polite"></div>
         </div>
 
@@ -285,11 +286,11 @@
                     </select>
                   </div>
                   <div class="li">
-                    <label class="li-label" for="resume-playback-switch">续播<small>从上次停下的位置继续</small></label>
+                    <label class="li-label" for="resume-playback-switch">续播<small>在本机记录进度，下次自动从上次的位置播放</small></label>
                     <label class="switch"><input type="checkbox" id="resume-playback-switch" /><span aria-hidden="true"></span></label>
                   </div>
                   <div class="li">
-                    <label class="li-label" for="immersive-playback-switch">沉浸播放<small>手机播放时自动隐藏按钮</small></label>
+                    <label class="li-label" for="immersive-playback-switch">自动隐藏控件<small>手机播放时隐藏按钮和导航，轻触画面显示</small></label>
                     <label class="switch"><input type="checkbox" id="immersive-playback-switch" /><span aria-hidden="true"></span></label>
                   </div>
                 </div>
@@ -447,10 +448,20 @@
 
         <div class="panel" id="panel-trash">
           <div class="hint-box">这里仅列出你有权限的存储库。恢复会把原片放回原路径，不覆盖同名文件，也不会重新启用原来的分享。</div>
-          <div class="toolbar"><button type="button" class="btn btn-ghost btn-sm" id="trash-refresh">刷新回收站</button></div>
+          <div class="toolbar">
+            <button type="button" class="btn btn-ghost btn-sm" id="trash-refresh">刷新回收站</button>
+            <label id="trash-settings" class="hidden">自动清理
+              <select id="trash-days" aria-label="全站回收站保留期限">
+                <option value="7">7天后</option><option value="15">15天后</option>
+                <option value="30">30天后</option><option value="90">90天后</option>
+                <option value="0">永不清理</option>
+              </select>
+            </label>
+            <button type="button" class="btn btn-danger-ghost btn-sm hidden" id="trash-clear">清空回收站</button>
+          </div>
           <p id="trash-status" role="status"></p>
           <div class="table-wrap"><table>
-            <thead><tr><th>原位置</th><th>文件数</th><th>大小</th><th>移入时间</th><th>操作</th></tr></thead>
+            <thead><tr><th>原位置</th><th>文件数</th><th>大小</th><th>移入时间</th><th>剩余期限</th><th>操作</th></tr></thead>
             <tbody id="trash-list"></tbody>
           </table></div>
         </div>
@@ -746,7 +757,6 @@
       <div id="info-modal-share-detail"></div>
       <div class="modal-actions">
         <button type="button" class="btn btn-ghost" id="info-modal-close">关闭</button>
-        <a href="#" class="btn btn-primary" id="info-modal-download" download>下载</a>
       </div>
     </div>
   </div>
@@ -815,5 +825,23 @@
   </div>
 
   <script type="module" src="/static/js/main.js?v=1"></script>
+  <dialog id="delete-dialog" aria-labelledby="delete-heading">
+    <form method="dialog">
+      <h3 id="delete-heading">删除媒体</h3>
+      <strong id="delete-path"></strong>
+      <p id="delete-scope"></p>
+      <div id="delete-options">
+        <label><input type="radio" name="method" value="recycle" checked>移入回收站
+          <small id="delete-retention"></small></label>
+        <label id="delete-direct"><input type="radio" name="method" value="permanent">彻底删除
+          <small>不经过回收站，无法恢复原文件</small></label>
+      </div>
+      <p id="delete-warning"></p>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="delete-cancel" autofocus>取消</button>
+        <button type="submit" class="btn btn-danger" id="delete-submit">确认删除</button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>

@@ -159,6 +159,7 @@ docker-compose.yml · Dockerfile · .github/workflows/ci.yml
 | `POST` `DELETE` | `/api/shares` | Create / revoke share |
 | `GET` `POST` | `/api/share/{token}` `/auth` `/stream` | Public page, password unlock, stream |
 | `POST` | `/api/admin/backup` `/restore` | Sysadmin snapshot download / restore |
+| `GET` `POST` | `/api/media-trash` `/{id}/restore` `/purge` `/retention` | Staff list / restore, system administrators purge / set retention |
 | `GET` | `/api/health` | `{ok, db, media}` — 503 if DB or media root is down |
 
 ## Tests
@@ -169,15 +170,21 @@ pytest -q
 node scripts/smoke-modules.mjs
 ```
 
+## Playback preferences
+
+Playback starts muted on each page load. Unmute once to keep sound on while browsing. Mobile control hiding and local resume are off by default. With resume off the player leaves saved positions untouched. With resume on, a four-second prompt lets you restart from the beginning.
+
 ## Media recycle bin
 
-Staff can open **More → Preview move to recycle bin** on a media item. Check the scope, bytes and public shares to be disabled before confirming. The admin recycle bin restores originals to their old paths without overwriting a file or reactivating a public link. Favorites and tags removed by the operation are not restored.
+Staff can open **More → Delete** to review the files, bytes and affected public shares. Each dialog defaults to recycling. Only system administrators can choose permanent deletion and confirm a second time to skip the ZIP archive. Both actions require library access, remove associated favorites and tags, and disable affected public shares. The player advances to the next item or returns to the previous one at the end. Album deletion only removes photos, including nested photos. Videos, subtitles and other files stay in place.
 
-Mixed albums recycle only regular photos, including nested photos; videos, subtitles and other files stay in place. Interrupted restores can resume when existing files match the archive byte for byte.
+The admin recycle bin shows file counts, archive sizes and remaining days for accessible items. Restore skips identical files and refuses to overwrite different content. It does not restore favorites, tags or public links. System administrators can also purge one item, empty the visible bin or change global retention.
 
-Archives live in `media-trash/` next to the database (`./data/media-trash/` in Compose), outside the served media tree. Use `MEDIA_TRASH_DIR` for a different private directory. Reserve free space: the complete archive is written before removing originals. There is no automatic purge; SQLite backups do **not** include media or archived originals. Never publish this directory.
+**Archives expire after 30 days by default.** The service checks at startup and every 24 hours. Existing archives get a fresh retention period on the first upgraded startup. Choose 7, 15, 30 or 90 days, or disable expiry. Changes apply to existing archives. Review the affected totals and already expired files before confirming. Items with three days or less remaining appear in red.
 
-API clients must first call `GET /api/videos/delete-preview?path=...`, then pass its `revision` and the `path` to `DELETE /api/videos/delete`. Missing previews return `428`; changed media or shares return `409` without deleting anything.
+Keep the entire private `media-trash/` directory beside the database (`./data/media-trash/` in Compose), including `retention.json`. Use `MEDIA_TRASH_DIR` for a different location outside the media tree. Reserve space for the full archive before recycling. SQLite backups **do not** include media or the recycle bin. Never publish this directory.
+
+API clients first call `GET /api/videos/delete-preview?path=...`, then send its `revision` and the `path` to `DELETE /api/videos/delete`. For permanent deletion use `permanent_revision` as the revision and set both `permanent` and `confirm` to true. Missing previews return 428. Changes to files, shares or retention return 409. Check any staged files listed in a nonempty `pending` response field.
 
 ## Backup
 

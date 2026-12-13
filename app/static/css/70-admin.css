@@ -170,3 +170,6 @@ td.cell-stack small { margin-top: 2px; color: var(--fg-muted); font-size: var(--
   #page-admin .table-wrap tbody tr:hover { background: var(--surface-2); }
   .stat-v { font-size: 24px; }
 }
+
+#trash-list .btn + .btn { margin-left: 6px; }
+#trash-status { margin-bottom: 12px; color: var(--fg-muted); }

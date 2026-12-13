@@ -2,14 +2,13 @@
 import { api, lsGet, lsSet } from './util.js';
 
     export const savedVol = lsGet("nastok_volume");
-    export const savedMuted = lsGet("nastok_muted");
     export const savedMediaMode = lsGet("nastok_media_mode");
     export const savedRate = parseFloat(lsGet("nastok_rate") || "1");
     export const MEDIA_MODES = ["video", "mixed", "images"];
     export const PLAY_MODES = ["order", "random", "loop"];
-    // 续播默认关；沉浸播放默认开（仅移动端生效）
+    // 续播和移动端自动隐藏控件默认关闭
     export const savedResumePlayback = lsGet("nastok_resume_playback") === "1";
-    export const savedImmersiveMobile = lsGet("nastok_immersive_mobile") !== "0";
+    export const savedImmersiveMobile = lsGet("nastok_immersive_mobile") === "1";
 
     // 旧版只存列表排序(nastok_sort)，迁移：random → 播放顺序「随机」，否则默认「顺序」
     const savedPlayMode = lsGet("nastok_play_mode")
@@ -47,7 +46,7 @@ import { api, lsGet, lsSet } from './util.js';
       isFastForward: false,
       ignoreTapUntil: 0,
       volume: savedVol !== null ? parseFloat(savedVol) : 0,
-      muted: savedMuted !== null ? savedMuted === "true" : true,
+      muted: true,
       fitMode: lsGet("nastok_fit") || "contain",
       progressVideo: null,
       currentVideo: null,

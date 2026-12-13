@@ -6,6 +6,8 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
+import asyncio
+import logging
 import glob
 import hashlib
 import json
@@ -67,7 +69,7 @@ from app.database import (
     write_audit_log,
     write_view_log,
 )
-from app import transcode
+from app import transcode, trash_policy
 from app.slog import slog
 from app.video_handler import (
     MEDIA_ROOT,
@@ -227,6 +229,19 @@ def _sweep_backup_tmp() -> int:
     return removed
 
 
+async def _sweep_trash():
+    try:
+        await asyncio.to_thread(trash_policy.sweep)
+    except Exception:
+        logging.getLogger(__name__).exception("回收站清理失败，将在下次检查时重试")
+
+
+async def _trash_loop():
+    while True:
+        await asyncio.sleep(86400)
+        await _sweep_trash()
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     validate_signing_key()
@@ -237,7 +252,13 @@ async def lifespan(_app: FastAPI):
     swept = _sweep_backup_tmp()
     if swept:
         print(f"[NasTok] 已清理 {swept} 个过期备份临时文件")
-    yield
+    await _sweep_trash()
+    task = asyncio.create_task(_trash_loop())
+    try:
+        yield
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
 
 # 接口文档默认关闭（生产暴露面最小化），ENABLE_DOCS=true 时开启
