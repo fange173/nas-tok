@@ -1912,9 +1912,13 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
       }
 
       showFeedToast("正在加载更多…", 1500);
+      const gen = state.loadGen, from = state.index;
+      const current = () => gen === state.loadGen && from === state.index &&
+        $("#page-feed").classList.contains("active");
       try {
         const before = state.videos.length;
         await loadVideos(false);
+        if (!current()) return;
         if (state.index < state.videos.length - 1) {
           state._swipeLock = true;
           goTo(state.index + 1, true);
@@ -1932,7 +1936,7 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
           updateFeedCounter();
         }
       } catch (_) {
-        showFeedToast("加载失败，请稍后重试或点击刷新", 2500);
+        if (current()) showFeedToast("加载失败，请稍后重试或点击刷新", 2500);
       }
     }
 
@@ -2122,6 +2126,7 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
         state.ignoreTapUntil = Date.now() + 450;
       }
 
+      const cancelled = e?.type === "pointercancel" || e?.type === "lostpointercapture";
       if (state._albumAxis === "h") {
         const feedIdx = state._albumFeedIdx;
         const slide = $(`#feed-track .video-slide[data-index="${feedIdx}"]`);
@@ -2131,7 +2136,8 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
         const idx = Number((slide && slide.dataset.albumIdx) || 0);
         state.ignoreTapUntil = Date.now() + 350;
         if (item && slide) {
-          if (dx < -w * 0.15) setAlbumIndex(feedIdx, idx + 1);
+          if (cancelled) setAlbumIndex(feedIdx, idx);
+          else if (dx < -w * 0.15) setAlbumIndex(feedIdx, idx + 1);
           else if (dx > w * 0.15) setAlbumIndex(feedIdx, idx - 1);
           else setAlbumIndex(feedIdx, idx);
         }
@@ -2153,7 +2159,9 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
         // 停顿过久则忽略速度，避免“滑一点停住又误切”
         const idle = performance.now() - (state._lastT || 0);
         const vy = idle > 120 ? 0 : (state._velocity || 0);
-        if (state.dragY < -distThreshold || vy < -velThreshold) {
+        if (cancelled) {
+          goTo(state.index, true);
+        } else if (state.dragY < -distThreshold || vy < -velThreshold) {
           nextVideo();
         } else if (state.dragY > distThreshold || vy > velThreshold) {
           prevVideo();

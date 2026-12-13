@@ -124,6 +124,26 @@ assert.equal(requests, 1);
 assert.deepEqual(state.videos.map(r => r.path), rows.slice(0, 56).map(r => r.path));
 assert.equal(state.index, 42);
 
+// 加载末尾时切换列表，迟到的下一页不能让新列表跳过一项。
+const feedPage = fakeEl();
+feedPage.classList.contains = name => name === "active";
+const query = document.querySelector;
+document.querySelector = selector => selector === "#page-feed" ? feedPage : query(selector);
+state.index = state.videos.length - 1;
+let resolvePage;
+globalThis.fetch = () => new Promise(resolve => { resolvePage = resolve; });
+const advancing = feed.nextVideo();
+select(50, 12);
+resolvePage(json({ items: rows.slice(56, 64), page: 8, total: 220 }));
+await advancing;
+assert.equal(state.index, 12);
+
+Object.assign(state, { dragging:true, _pointerId:4, _dragCommitted:true, dragY:-300, _swipeLock:false });
+feed.endPointerDrag({ type:"pointercancel", pointerId:4 });
+assert.equal(state.index, 12);
+assert.equal(state.dragging, false);
+document.querySelector = query;
+
 // 在请求返回前换列表，旧的索引不可指向另一个条目或另一个账号。
 const origin = { path: "qa/a.png", favorited: true };
 const other = { path: "qa/b.png", favorited: true };
