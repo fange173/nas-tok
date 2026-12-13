@@ -124,3 +124,27 @@ test("分享等待期内回车不会重复提交，切换链接清除等待", as
   assert.equal(el("share-password-btn").disabled,false);
   assert.equal(el("share-password-error").textContent,"");
 });
+
+test("分享相册在双指操作和丢失捕获时回到原图，单指仍能翻页",async()=>{
+  const {open,el}=await fixture(()=>reply({...body("album","album"),images:[body("a"),body("b")]}));
+  await open("album");
+  const wrap=el("wrap"),deck=el("share-album");
+  wrap.closest=()=>null;
+  wrap.clientWidth=320;
+  const send=(type,id,x)=>wrap.dispatchEvent(Object.assign(new Event(type),
+    {pointerId:id,clientX:x,clientY:50,isPrimary:id===1}));
+  for (const cancel of ["lostpointercapture","pointerdown","pointercancel"]) {
+    send("pointerdown",1,250);
+    send("pointermove",1,140);
+    send(cancel,cancel==="pointerdown"?2:1,200);
+    assert.equal(deck.style.transform,"translateX(0%)");
+    send("pointermove",2,80);
+    send("pointerup",2,80);
+    send("pointerup",1,140);
+    assert.equal(deck.dataset.idx,"0");
+  }
+  send("pointerdown",1,250);
+  send("pointermove",1,140);
+  send("pointerup",1,140);
+  assert.equal(deck.dataset.idx,"1");
+});

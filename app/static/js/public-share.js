@@ -46,7 +46,14 @@ function bindShareAlbumSwipe() {
   let x0 = 0;
   let y0 = 0;
   let startIdx = 0;
+  const cancel = () => {
+    dragging = false;
+    axis = null;
+    setShareAlbumIndex(startIdx, true);
+  };
   wrap.addEventListener("pointerdown", (e) => {
+    if (dragging) return cancel();
+    if (e.isPrimary === false) return;
     if (!album || album.classList.contains("hidden")) return;
     if (e.target.closest("button") || (e.button && e.button !== 0)) return;
     dragging = true;
@@ -70,7 +77,7 @@ function bindShareAlbumSwipe() {
     album.style.transform = `translateX(${-startIdx * 100 + (dx / w) * 100}%)`;
   });
   const end = (e) => {
-    if (!dragging || (e.pointerId && e.pointerId !== pid)) return;
+    if (!dragging || e.pointerId !== pid) return;
     dragging = false;
     const dx = e.clientX - x0;
     const w = wrap.clientWidth || 1;
@@ -82,10 +89,11 @@ function bindShareAlbumSwipe() {
     axis = null;
   };
   wrap.addEventListener("pointerup", end);
-  wrap.addEventListener("pointercancel", (e) => {
-    if (!dragging || e.pointerId !== pid) return;
-    dragging = false; axis = null; setShareAlbumIndex(startIdx, true);
-  });
+  const onCancel = (e) => {
+    if (dragging && e.pointerId === pid) cancel();
+  };
+  wrap.addEventListener("pointercancel", onCancel);
+  wrap.addEventListener("lostpointercapture", onCancel);
   // 桌面键盘翻页（与 feed 页方向键约定一致）；仅在分享页且相册可见时生效
   document.addEventListener("keydown", (e) => {
     if (!$("#page-share").classList.contains("active")) return;
