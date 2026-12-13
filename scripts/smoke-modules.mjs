@@ -176,5 +176,33 @@ finish();
 await another;
 assert.equal(state.videos[0].favorited, true);
 
+// 首屏503可原地重试，忽略返回值的事件处理器不会产生未处理的拒绝。
+const emptyActions = fakeEl();
+let retry;
+emptyActions.replaceChildren = button => { retry = button; };
+document.querySelector = selector => selector === "#feed-empty-actions" ? emptyActions : query(selector);
+const warn = console.error;
+const errors = [];
+console.error = err => errors.push(err);
+try {
+  globalThis.fetch = async () => new Response("busy", { status:503 });
+  feed.resetAndLoad();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(errors[0]?.status, 503);
+  assert.equal(retry.textContent, "重新加载");
+  assert.equal(state.total, 0);
+  assert.equal(state.hasMore, false);
+  await feed.nextVideo();
+  assert.equal(errors.length, 1);
+  await assert.rejects(feed.resetAndLoad(), { status:503 });
+  globalThis.fetch = async () => json({ items:rows.slice(0,8), page:1, total:220 });
+  await retry.onclick();
+  assert.equal(state.videos[0].path, rows[0].path);
+  assert.equal(state.loading, false);
+} finally {
+  console.error = warn;
+  document.querySelector = query;
+}
+
 // 顶层副作用(事件绑定/bootstrap())已在 import 时执行过;至此无异常即通过
 console.log("SMOKE OK: 全部模块链接成功,顶层副作用无崩溃,关键导出齐全");

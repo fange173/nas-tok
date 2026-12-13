@@ -35,6 +35,7 @@
 .feed-top-right { justify-self: end; display: flex; align-items: center; gap: 6px; }
 .feed-top-right .icon-btn { color: var(--fg-muted); }
 .feed-top-right .icon-btn:hover { color: var(--fg); }
+.feed-page.no-media :is(.feed-counter, .action-rail, .feed-nav, .bottom-dock) { visibility: hidden; }
 .feed-counter { font-size: var(--fs-sm); color: var(--fg-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .feed-tabs { display: none; }
 

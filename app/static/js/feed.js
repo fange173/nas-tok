@@ -167,6 +167,7 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
     }
 
     export function updateFeedCounter() {
+      $("#page-feed").classList.toggle("no-media", !state.videos.length);
       const el = $("#feed-counter");
       if (!el) return;
       const cur = state.videos.length ? state.index + 1 : 0;
@@ -201,7 +202,10 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
       state.videos = [];
       state.index = 0;
       state.page = 1;
+      state.total = 0;
       state.hasMore = true;
+      setAmbientSource(null);
+      closeDockMenu();
       state.viewed.clear();
       state.currentVideo = null;
       clearFeedTrack();
@@ -210,7 +214,10 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
       updateSearchExit();
       // 列表已清空,立即把喜欢按钮置为空心禁用态,加载期间不再残留上一条状态
       syncDockFav();
-      return loadVideos(true, !!forceRefresh);
+      // 切换标签等事件不等待请求，失败由 loadVideos 展示重试。主动等待的调用方仍能捕获原错误。
+      const request = loadVideos(true, !!forceRefresh);
+      request.catch(() => {});
+      return request;
     }
 
     /** 直接从用户看到的结果接续播放；下一页按服务端已消费条数衔接，而不是从头找。 */
@@ -348,6 +355,8 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
           } else {
             console.error(ex);
             if (initial) {
+              state.hasMore = false;
+              updateFeedCounter();
               $("#feed-empty").classList.remove("hidden");
               $("#feed-empty-title").textContent = "暂时无法加载媒体";
               $("#feed-empty-sub").textContent = ex.status ? `请求失败（${ex.status}）` : "请检查网络和 NAS 连接";
@@ -582,7 +591,12 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
 
 
     export function renderFeedEmpty() {
-      if (!state.videos.length) state.hasMore = false;
+      if (!state.videos.length) {
+        state.hasMore = false;
+        state.currentVideo = null;
+        closeDockMenu();
+        setAmbientSource(null);
+      }
       const box = $("#feed-empty");
       const title = $("#feed-empty-title");
       const sub = $("#feed-empty-sub");
@@ -1891,7 +1905,7 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
     }
 
     export async function nextVideo() {
-      if (state._swipeLock) return;
+      if (!state.videos.length || state._swipeLock) return;
       if (state.index < state.videos.length - 1) {
         state._swipeLock = true;
         goTo(state.index + 1, true);
@@ -1947,7 +1961,7 @@ import { $, $$, api, escapeHtml, fmtBytes, fmtDateTime, fmtUtc, isMobileFeed, ls
     }
 
     export function prevVideo() {
-      if (state._swipeLock) return;
+      if (!state.videos.length || state._swipeLock) return;
       if (state.index > 0) {
         state._swipeLock = true;
         goTo(state.index - 1, true);
